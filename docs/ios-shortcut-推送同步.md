@@ -57,6 +57,8 @@
 ```text
 内容 = 快捷指令输入（有分享输入）或 剪贴板（从图标点开）
   └ 内容是空的 → 记日志 → 停
+类型 = 获取项目类型；数量 = 文本 ? 字符数 : 项目数
+  └ 文件 / 图像只能数项目数：数字符会抛 unable to decode file contents
 探活 /status
   └ 不可达 → 记日志 → 通知(可选) → 停
 类型是 文本 / URL / 多信息文本？
@@ -74,7 +76,7 @@
            └ 通知「已推送 N 项到 X」
 ```
 
-152 个动作（含注释与日志分支）。数多是因为每条日志都是「文本 + 设定变量 + 如果
+157 个动作（含注释与日志分支）。数多是因为每条日志都是「文本 + 设定变量 + 如果
 调试开 + POST」四五个动作，不是判断绕：真正出网的三处（探活 / 推文字 / 列设备 +
 上传）一眼能数出来。
 
@@ -92,6 +94,7 @@
 | 名称直接 `URL编码(文件)`、后缀单独拼 | 文件变量一旦先进「文本」动作，中文 UTF-8 会被按 GBK 读成乱码；后缀是纯 ASCII，接在 URL 末尾即可，PUT 仍只有一处 |
 | 服务端再兜一层乱码还原 | 兼容旧版指令 / 别的客户端发来的 GBK 误读文件名；只在能还原成合法 UTF-8 时改写，不误伤正常中文 |
 | 文字用 `Characters` 计数 | 「计数」缺省数的是项目数，一段文字恒为 1；通知里的「N 字」要显式切到字符数 |
+| 「数量」按类型分开数 | 文本走 `Characters`，文件 / 图像走 `Items`（缺省）。对文件跑字符统计会抛 `unable to decode file contents` 并当场中断整条指令 —— 这一步排在探活之前，所以推图片/文件根本出不了门 |
 
 ## 配置词典
 
@@ -208,6 +211,7 @@ ZIP 规范用 general purpose bit 11（`0x800`）标记条目名是 UTF-8；没�
 |---|---|
 | 一个字都没有 | `调试` 还是关；或没点到这条指令（分享面板里选错了） |
 | 「没有内容可推（来源：剪贴板）」 | 从图标点的，但剪贴板是空的 |
+| 手机直接弹 `unable to decode file contents`，日志里连「开始」都没有 | 旧版本把「数量」统一按字符数统计，推图片 / 文件时那一步就抛错（排在探活之前）。当前版本已按类型分开数；重装 `推送同步.shortcut` 即可 |
 | 「服务端不可达」 | 地址 / 端口 / 同网段 / 服务有没有在跑（先看 `GET /status`） |
 | 「客户端列表请求失败：error / 密钥错误」 | 「配置」里的密钥与电脑端不一致 |
 | 「没有在线客户端」 | 电脑端没开，或不在同一网段。iOS 不会出现在这个列表里（它只能轮询） |
@@ -227,11 +231,11 @@ ZIP 规范用 general purpose bit 11（`0x800`）标记条目名是 UTF-8；没�
 python shortcuts/推送同步/build.py                                        # 生成 plist
 python shortcuts/lib/verify.py shortcuts/推送同步/推送同步-unsigned.plist
 python shortcuts/lib/sign.py shortcuts/推送同步/推送同步-unsigned.plist
-python -m unittest tests.test_smoke_e2e.TestPushSyncArtifact -v            # 产物约束（12 例）
+python -m unittest tests.test_smoke_e2e.TestPushSyncArtifact -v            # 产物约束（13 例）
 ```
 
-当前产物：152 个动作，断裂引用 `none`，控制流异常 `none`，可疑参数 `none`，
-条件缺参数 `none`；全量回归 `376 tests OK`。
+当前产物：157 个动作，断裂引用 `none`，控制流异常 `none`，可疑参数 `none`，
+条件缺参数 `none`；全量回归 `630 tests OK`。
 
 `TestPushSyncArtifact` 锁的是最容易退化、又最难在电脑上看出来的几件事：
 `ActionExtension` 与「快捷指令输入」的声明（少了就没有分享入口）、上传必须是
@@ -240,8 +244,9 @@ python -m unittest tests.test_smoke_e2e.TestPushSyncArtifact -v            # 产
 循环与上传各只有一处、不许把那个没接线的「获取当前App」抄回来、每个出网请求
 都得带 `key` 请求头（漏在 `/clients/online` 上会伪装成「密钥错误」）、文件名链
 必须同时拼上「名称」和「点后缀」、名称不许经「完整名」文本中转（中文会变 GBK
-乱码）、文字通知的字数必须来自 `Characters` 计数（否则恒显示「1 字」）、探活必须
-排在所有出网动作之前而判空又
+乱码）、文字通知的字数必须来自 `Characters` 计数（否则恒显示「1 字」）、
+「数量」必须按类型分开数（文件 / 图像走 `Items`，统一按字符数的话推文件时抛
+`unable to decode file contents`）、探活必须排在所有出网动作之前而判空又
 排在探活之前。
 
 ## 已知限制

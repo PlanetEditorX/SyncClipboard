@@ -223,9 +223,19 @@ b.exit()
 b.endif(g_none)
 
 b.setvar('类型', b.item_type(var('内容')))
-# 文本按字符数算：count 缺省是 Items，一段文字永远只算 1 项，日志里会
-# 一直显示「数量 1」。文件分支另有自己的项数统计，不依赖这个变量。
+# 数量必须按类型分开算，不能统一写 Characters：
+#   · 文本 → 字符数（count 缺省是 Items，一段文字永远只算 1 项，日志里会一直
+#           显示「数量 1」，所以文字这条要显式 Characters）
+#   · 文件 / 图像 → 项数（对文件跑「统计 → 字符」会抛
+#           `unable to decode file contents`，整条指令当场中断 —— 真机上
+#           推图片/文件直接失败，卡的就是这一行）
+# 这个变量后面既进开始日志，也被文件分支的「待传 / 已推送 N 项」用，所以放在
+# 分支之前先分好类型。
+g_cnt = b.if_any(var('类型'), TEXT_TYPES)
 b.setvar('数量', act_out(b.count(var('内容'), 'Characters'), '计数'))
+b.else_(g_cnt)
+b.setvar('数量', act_out(b.count(var('内容')), '计数'))
+b.endif(g_cnt)
 dbg(['=== 推送同步开始 ===\n'
      '地址 ', var('服务器'), ' ｜ 来源 ', var('模式'), ' ｜ 类型 ', var('类型'),
      '\n设备 ', var('来源'), ' ｜ 数量 ', var('数量')])
@@ -256,6 +266,8 @@ b.comment('5. 文字：POST /ios/sync，电脑剪贴板里直接能粘\n'
 g_text = b.if_any(var('类型'), TEXT_TYPES)
 # 「计数」缺省数的是项目数，一段文字永远是 1 项。要显示真实字数必须显式指定
 # Characters —— 真机上「已推送到电脑（1 字）」就是漏了这个参数。
+# 与上面那个按类型分出来的「数量」在文字这条路上同值；保留独立变量，是为了让
+# 文字通知的口径不跟着「数量」的语义变化走。
 b.setvar('字数', act_out(b.count(var('内容'), 'Characters'), '计数'))
 push = b.post_json(e('文字'),
                    headers=[('key', c(KEY))],

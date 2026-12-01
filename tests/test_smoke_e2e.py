@@ -1161,6 +1161,41 @@ class TestPushSyncArtifact(_SmokeCase):
         self.assertTrue(any("字数" in body for body in bodies),
                         "结果通知里没有引用「字数」")
 
+    def test_item_count_is_type_split(self):
+        """「数量」必须按类型分开数：对文件/图像统计字符会直接抛错。
+
+        真机现象：推图片或文件时弹出 `unable to decode file contents`，整条指令
+        当场中断（这一步排在探活之前，所以文件根本发不出去）。`count` 只有输入
+        是文本时才能数 Characters；文件和图像只能数 Items（缺省值，不写参数）。
+        所以「数量」得按「类型」分两条路。
+        """
+        acts = self._actions()
+        counts = {}
+        for a in acts:
+            p = self._params(a)
+            if (a["WFWorkflowActionIdentifier"] == "is.workflow.actions.count"
+                    and p.get("UUID")):
+                counts[p["UUID"]] = p.get("WFCountType")
+
+        rows = [self._params(a) for a in acts
+                if a["WFWorkflowActionIdentifier"] == "is.workflow.actions.setvariable"
+                and self._params(a).get("WFVariableName") == "数量"]
+        self.assertTrue(rows, "没有设定「数量」")
+        srcs = [((r.get("WFInput") or {}).get("Value") or {}).get("OutputUUID")
+                for r in rows]
+        self.assertTrue(all(s in counts for s in srcs),
+                        "「数量」不是来自「计数」动作")
+        # 文件那条必须是 Items；少了它，推文件就走回 Characters 并抛错
+        self.assertTrue(
+            any(counts[s] in (None, "Items") for s in srcs),
+            "「数量」没有一路数项目数：推文件/图像会抛 unable to decode file contents")
+
+        conds = [json.dumps(self._params(a), ensure_ascii=False) for a in acts
+                 if a["WFWorkflowActionIdentifier"] == "is.workflow.actions.conditional"
+                 and self._params(a).get("WFControlFlowMode") == 0]
+        self.assertTrue(any('"VariableName": "类型"' in c for c in conds),
+                        "「数量」的分支没有以「类型」为条件")
+
     def test_text_goes_through_ios_sync(self):
         """文字走 POST /ios/sync，body 只有 key / content / source。"""
         posts = []
