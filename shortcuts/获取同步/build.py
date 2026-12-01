@@ -77,7 +77,7 @@ b.comment('SyncClipboard 拉取（逐文件保目录结构）\n'
 
 cfg = b.dictionary([
     (PROTO, 'http'),
-    (HOST, '192.168.1.23'),
+    (HOST, '192.168.1.24'),
     (PORT, '8000'),
     (KEY, '123456'),
     # 落盘路径前缀。留空即相对所选的「下载」；若 iOS 把它当成存储根相对路径，
