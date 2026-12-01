@@ -862,7 +862,6 @@ class TestSmsSyncArtifact(_SmokeCase):
 
     UNSIGNED = ROOT / "shortcuts" / "短信同步" / "短信同步-unsigned.plist"
     SIGNED = ROOT / "shortcuts" / "短信同步" / "短信同步.shortcut"
-    PENDING = "验证码待发"
 
     def _doc(self):
         import plistlib
@@ -926,32 +925,23 @@ class TestSmsSyncArtifact(_SmokeCase):
             if "content" in keys:
                 syncs.append((index, keys, json.dumps(
                     params.get("WFURL") or {}, ensure_ascii=False)))
-        self.assertEqual(len(syncs), 2, "该有两条：先补推暂存的，再推这一条")
+        self.assertEqual(len(syncs), 1, "只推这一条：不暂存、不补推")
         for index, keys, url in syncs:
             self.assertEqual(sorted(keys), ["content", "key", "source"],
                              f"[{index}] /ios/sync 的 body 字段不对：{keys}")
             self.assertIn("同步", url, f"[{index}] 地址取自「接口.同步」")
 
-    def test_pending_retry_reads_before_first_push(self):
-        """暂存要在补推之前读出来，否则「不可达就下次补」只是写在文档里。"""
-        stored_get = None
-        first_push = None
-        for index, action in enumerate(self._actions()):
-            params = action.get("WFWorkflowActionParameters") or {}
-            ident = action["WFWorkflowActionIdentifier"]
-            if (ident == "is.workflow.actions.getstoredcontent"
-                    and params.get("WFStoredContentKey") == self.PENDING
-                    and stored_get is None):
-                stored_get = index
-            if (ident == "is.workflow.actions.downloadurl"
-                    and params.get("WFHTTPMethod") == "POST"
-                    and "content" in json.dumps(params.get("WFJSONValues") or {},
-                                                ensure_ascii=False)
-                    and first_push is None):
-                first_push = index
-        self.assertIsNotNone(stored_get, f"没读「{self.PENDING}」")
-        self.assertIsNotNone(first_push, "没找到推送动作")
-        self.assertLess(stored_get, first_push, "补推之前没先读暂存")
+    def test_no_offline_stash(self):
+        """不可达就静默停：产物里不该再有「存储内容」的读写。
+
+        曾经有过一版把验证码暂存进「存储内容」、下次运行补推。验证码一两分钟
+        就过期，补推过去的往往是作废的码 —— 等于往电脑剪贴板上塞一串你早就不
+        用的数字。要补，重发短信拿新码更快。这条锁住「别再把它加回来」。
+        """
+        stashes = [i for i, ident in enumerate(self._idents())
+                   if ident in ("is.workflow.actions.getstoredcontent",
+                                "is.workflow.actions.setstoredcontent")]
+        self.assertFalse(stashes, f"产物里又出现暂存动作：{stashes}")
 
     def test_input_variable_is_declared(self):
         """正文取自「快捷指令输入」：不声明 HasShortcutInputVariables 就取不到值。"""
@@ -959,6 +949,21 @@ class TestSmsSyncArtifact(_SmokeCase):
         self.assertTrue(doc.get("WFWorkflowHasShortcutInputVariables"))
         self.assertIn("ExtensionInput", json.dumps(doc, ensure_ascii=False),
                       "没有引用「快捷指令输入」")
+
+    def test_wifi_guard_stops_before_reaching_server(self):
+        """没连 Wi-Fi 就停：守卫必须排在第一次探活之前，而且里面真的停。
+
+        这条指令由「收到信息」的自动化在后台反复触发 —— 出了门在流量上跑，
+        除了等超时、多弹一条「不可达」通知，什么都不会发生。判据与文字同步
+        共用同一个「获取网络详细信息」（空值 = 没连）。
+        """
+        idents = self._idents()
+        self.assertIn("is.workflow.actions.getwifi", idents, "Wi-Fi 守卫没了")
+        wifi = idents.index("is.workflow.actions.getwifi")
+        probe = idents.index("com.sindresorhus.Actions.IsReachableIntent")
+        self.assertLess(wifi, probe, "Wi-Fi 守卫排在探活之后，等于白探一次")
+        self.assertIn("is.workflow.actions.exit", idents[wifi:probe],
+                      "守卫里没有「停止此快捷指令」，判完照样往下跑")
 
     def test_existence_conditions_use_table_form(self):
         """「有任何值 / 没有任何值」只能是表模板形态，否则导入后标红中断。"""
