@@ -133,14 +133,36 @@ Item {
                     font.pixelSize: 12
                     font.family: theme.fontFamily
                 }
-                Text {
+                Row {
                     anchors.right: parent.right
-                    anchors.rightMargin: 16
+                    anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
-                    text: page.backend && page.backend.online ? "已连接服务端" : "未连接服务端"
-                    color: page.backend && page.backend.online ? theme.success : theme.muted
-                    font.pixelSize: 11
-                    font.family: theme.fontFamily
+                    spacing: 10
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: page.backend && page.backend.online ? "已连接服务端" : "未连接服务端"
+                        color: page.backend && page.backend.online ? theme.success : theme.muted
+                        font.pixelSize: 11
+                        font.family: theme.fontFamily
+                    }
+                    Rectangle {
+                        width: 80
+                        height: 28
+                        radius: 8
+                        color: clearMouse.hovered ? theme.orangeSoft : theme.card
+                        border.width: 1
+                        border.color: clearMouse.hovered ? theme.orange : theme.border
+                        opacity: page.backend && page.backend.online ? 1.0 : 0.5
+                        Text { anchors.centerIn: parent; text: "清空历史"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                        MouseArea {
+                            id: clearMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !!(page.backend && page.backend.online)
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: page.backend.clear_history()
+                        }
+                    }
                 }
             }
 

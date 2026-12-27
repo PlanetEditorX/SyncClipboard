@@ -286,6 +286,7 @@ class Backend(QObject):
         self._update_message = f"当前版本 v{APP_VERSION}"
         self._update_checking = False
         self._update_has_update = False
+        self._auto_start = False
         self._sync_dirty = False
         self._appearance_mode = "System"
         self._dark = system_prefers_dark()
@@ -335,6 +336,7 @@ class Backend(QObject):
             self._update_source = "direct"
             self._update_mirror_prefix = "https://gh-proxy.com"
             self._update_proxy = ""
+            self._auto_start = False
             self._manager = None
         self._load_outbox_count()
         self._prepare_pairing()
@@ -392,6 +394,10 @@ class Backend(QObject):
         )
         self._update_proxy = str(getattr(manager, "update_proxy", "") or "")
         self._appearance_mode = str(getattr(manager, "appearance_mode", "System") or "System")
+        try:
+            self._auto_start = bool(manager.is_autostart_enabled())
+        except Exception:  # noqa: BLE001
+            self._auto_start = False
         if self._appearance_mode == "Dark":
             self._dark = True
         elif self._appearance_mode == "Light":
@@ -782,6 +788,43 @@ class Backend(QObject):
         ok, error = open_url(PROJECT_PAGE)
         if not ok:
             self.toast.emit(f"无法打开浏览器：{error}")
+
+    @Slot(bool)
+    def toggle_autostart(self, checked):
+        if self.demo or self._manager is None:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作")
+            return
+        try:
+            ok = self._manager.toggle_autostart(bool(checked))
+        except Exception as exc:  # noqa: BLE001
+            self.toast.emit(f"开机启动设置失败：{exc}")
+            return
+        if not ok:
+            self.toast.emit("开机启动设置失败")
+            return
+        self._auto_start = bool(checked)
+        self.changed.emit()
+        self.toast.emit("已开启开机后台启动" if checked else "已关闭开机启动")
+
+    @Slot()
+    def clear_history(self):
+        if self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作")
+            return
+        try:
+            resp = requests.post(
+                f"{self._api_base()}/history/clear",
+                headers={"key": self._key},
+                timeout=REQUEST_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            self.toast.emit(f"清空历史失败：{exc}")
+            return
+        if resp.status_code != 200:
+            self.toast.emit(f"清空历史失败：HTTP {resp.status_code}")
+            return
+        self.toast.emit("已清空同步历史")
+        self.refresh()
 
     # ------------------------------------------------------------------ updates
     @Slot()
@@ -1182,6 +1225,7 @@ class Backend(QObject):
     updateMessage = Property(str, lambda self: self._update_message, notify=changed)
     updateChecking = Property(bool, lambda self: self._update_checking, notify=changed)
     updateHasUpdate = Property(bool, lambda self: self._update_has_update, notify=changed)
+    autoStart = Property(bool, lambda self: self._auto_start, notify=changed)
     serverVersion = Property(str, lambda self: self._server_version, notify=changed)
     addressesText = Property(str, lambda self: self._addresses_text, notify=changed)
     latestSummary = Property(str, lambda self: self._latest_summary, notify=changed)

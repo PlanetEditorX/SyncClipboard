@@ -326,8 +326,11 @@ class TestQmlPrototype(unittest.TestCase):
         backend.restart_services()
         backend.open_config_folder()
         backend.quit_app()
-        self.assertEqual(len(toasts), 5)
+        backend.toggle_autostart(True)
+        backend.clear_history()
+        self.assertEqual(len(toasts), 7)
         self.assertTrue(all("演示模式" in message for message in toasts))
+        self.assertFalse(backend.autoStart)
 
     def test_demo_check_updates_is_offline_and_reports_message(self):
         from gui.qml_prototype.backend import Backend

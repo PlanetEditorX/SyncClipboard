@@ -351,6 +351,29 @@ Item {
                         font.family: theme.fontFamily
                         wrapMode: Text.WordWrap
                     }
+                    Item {
+                        x: 20; y: 96
+                        width: parent.width - 40
+                        height: 30
+                        Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; text: "开机后自动在后台启动"; color: theme.text; font.pixelSize: 12; font.family: theme.fontFamily }
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 44; height: 25; radius: 13
+                            color: page.backend && page.backend.autoStart ? theme.accent : theme.faint
+                            Rectangle {
+                                x: page.backend && page.backend.autoStart ? parent.width - 22 : 3
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 19; height: 19; radius: 10; color: "#ffffff"
+                                Behavior on x { NumberAnimation { duration: 120 } }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: page.backend.toggle_autostart(!(page.backend && page.backend.autoStart))
+                            }
+                        }
+                    }
                 }
                 Rectangle {
                     width: (parent.width - 16) / 2
