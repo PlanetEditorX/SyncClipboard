@@ -5,12 +5,16 @@ Item {
     property QtObject theme
     property var backend
     property bool edited: false
+    property bool updateEdited: false
     property string draftHost: ""
     property string draftPort: ""
     property string draftName: ""
     property string draftFilePort: ""
     property string draftSecret: ""
     property string draftSavePath: ""
+    property string draftUpdateSource: "direct"
+    property string draftMirror: ""
+    property string draftProxy: ""
 
     function reloadDrafts() {
         if (!backend) return
@@ -20,6 +24,22 @@ Item {
         draftFilePort = String(backend.fileServerPort)
         draftSecret = backend.secret
         draftSavePath = backend.savePath
+    }
+
+    function reloadUpdateDrafts() {
+        if (!backend) return
+        draftUpdateSource = backend.updateSource
+        draftMirror = backend.updateMirrorPrefix
+        draftProxy = backend.updateProxy
+    }
+
+    function saveUpdateSource() {
+        if (!backend) return
+        var ok = backend.save_update_source(draftUpdateSource, draftMirror, draftProxy)
+        if (ok) {
+            page.updateEdited = false
+            page.reloadUpdateDrafts()
+        }
     }
 
     function saveConnection() {
@@ -34,12 +54,20 @@ Item {
         }
     }
 
-    onBackendChanged: if (backend && !edited) reloadDrafts()
-    Component.onCompleted: reloadDrafts()
+    onBackendChanged: {
+        if (!backend) return
+        if (!edited) reloadDrafts()
+        if (!updateEdited) reloadUpdateDrafts()
+    }
+    Component.onCompleted: {
+        reloadDrafts()
+        reloadUpdateDrafts()
+    }
     Connections {
         target: page.backend
         function onChanged() {
             if (!page.edited && !page.draftHost.length) page.reloadDrafts()
+            if (!page.updateEdited) page.reloadUpdateDrafts()
         }
     }
 
@@ -194,6 +222,111 @@ Item {
                         }
                         Text { anchors.centerIn: parent; text: "保存并应用"; color: "#ffffff"; font.pixelSize: 12; font.weight: Font.DemiBold; font.family: theme.fontFamily }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.saveConnection() }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: 208
+                radius: 18
+                color: theme.card
+                border.width: 1
+                border.color: theme.border
+                Text { x: 20; y: 18; text: "更新源"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
+                Text {
+                    anchors.right: parent.right; anchors.rightMargin: 20; y: 19
+                    text: "只影响检查更新与下载安装包，不影响同步"
+                    color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily
+                }
+                Rectangle {
+                    x: 20; y: 50
+                    width: 360; height: 34; radius: 10
+                    color: theme.cardAlt
+                    border.width: 1; border.color: theme.border
+                    Row {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        spacing: 3
+                        Repeater {
+                            model: [
+                                { label: "GitHub 直连", value: "direct" },
+                                { label: "镜像加速", value: "mirror" },
+                                { label: "手动代理", value: "manual" }
+                            ]
+                            Rectangle {
+                                width: (360 - 12) / 3
+                                height: 28
+                                radius: 7
+                                color: page.draftUpdateSource === modelData.value ? theme.accent : "transparent"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData.label
+                                    color: page.draftUpdateSource === modelData.value ? (theme.dark ? "#0a1220" : "#ffffff") : theme.muted
+                                    font.pixelSize: 12
+                                    font.weight: page.draftUpdateSource === modelData.value ? Font.DemiBold : Font.Normal
+                                    font.family: theme.fontFamily
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        page.draftUpdateSource = modelData.value
+                                        page.updateEdited = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    x: 396; y: 58
+                    width: parent.width - 416
+                    text: "直连 GitHub 官方地址，国内网络可能很慢或超时；镜像走第三方前缀（失效会退回直连一次）；手动代理只支持 HTTP/HTTPS。"
+                    color: theme.muted
+                    font.pixelSize: 11
+                    font.family: theme.fontFamily
+                    wrapMode: Text.WordWrap
+                }
+                SettingField {
+                    x: 20; y: 102
+                    width: 430
+                    visible: page.draftUpdateSource === "mirror"
+                    label: "镜像地址前缀"
+                    placeholder: "https://gh-proxy.com"
+                    value: page.draftMirror
+                    onEditedText: function (text) { page.draftMirror = text; page.updateEdited = true }
+                }
+                SettingField {
+                    x: 20; y: 102
+                    width: 430
+                    visible: page.draftUpdateSource === "manual"
+                    label: "代理地址"
+                    placeholder: "http://127.0.0.1:7890"
+                    value: page.draftProxy
+                    onEditedText: function (text) { page.draftProxy = text; page.updateEdited = true }
+                }
+                Row {
+                    x: 20
+                    y: parent.height - 50
+                    width: parent.width - 40
+                    spacing: 12
+                    Text {
+                        width: parent.width - 156
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: page.updateEdited ? "有未保存的更新源修改" : "更新源设置写入 client_config.json"
+                        color: page.updateEdited ? theme.orange : theme.muted
+                        font.pixelSize: 11
+                        font.family: theme.fontFamily
+                    }
+                    Rectangle {
+                        width: 144; height: 38; radius: 11
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: "#3b82f6" }
+                            GradientStop { position: 1.0; color: "#2f6fe8" }
+                        }
+                        Text { anchors.centerIn: parent; text: "保存更新源"; color: "#ffffff"; font.pixelSize: 12; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.saveUpdateSource() }
                     }
                 }
             }

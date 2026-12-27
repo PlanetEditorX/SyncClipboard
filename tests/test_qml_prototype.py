@@ -158,6 +158,26 @@ class TestQmlPrototype(unittest.TestCase):
                     )
                 )
 
+                self.assertTrue(
+                    backend.save_update_source("mirror", "https://mirror.example/", "")
+                )
+                saved_update = json.loads(client_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved_update["update_source"], "mirror")
+                self.assertEqual(saved_update["update_mirror_prefix"], "https://mirror.example")
+                self.assertEqual(saved_update["update_proxy"], "")
+                self.assertEqual(backend.updateSource, "mirror")
+                # 更新源保存不应把之前保存的同步设置冲回默认值
+                self.assertFalse(saved_update["folder_sync_enabled"])
+                self.assertEqual(saved_update["file_share_ttl_minutes"], 45)
+
+                self.assertFalse(
+                    backend.save_update_source("manual", "", "socks5://127.0.0.1:1080")
+                )
+                self.assertEqual(
+                    json.loads(client_file.read_text(encoding="utf-8"))["update_source"],
+                    "mirror",
+                )
+
     def test_qml_main_loads_all_pages(self):
         from PySide6.QtCore import QUrl
         from PySide6.QtQml import QQmlApplicationEngine

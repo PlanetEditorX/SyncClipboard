@@ -273,6 +273,9 @@ class Backend(QObject):
         self._file_ttl_minutes = "30"
         self._share_download_limit = "1"
         self._notify_remote_push = True
+        self._update_source = "direct"
+        self._update_mirror_prefix = "https://gh-proxy.com"
+        self._update_proxy = ""
         self._sync_dirty = False
         self._appearance_mode = "System"
         self._dark = system_prefers_dark()
@@ -319,6 +322,9 @@ class Backend(QObject):
             self._file_ttl_minutes = "30"
             self._share_download_limit = "1"
             self._notify_remote_push = True
+            self._update_source = "direct"
+            self._update_mirror_prefix = "https://gh-proxy.com"
+            self._update_proxy = ""
             self._manager = None
         self._load_outbox_count()
         self._prepare_pairing()
@@ -369,6 +375,11 @@ class Backend(QObject):
         self._file_ttl_minutes = _num_text(getattr(manager, "file_share_ttl_minutes", 30))
         self._share_download_limit = _num_text(getattr(manager, "share_download_limit", 1))
         self._notify_remote_push = bool(getattr(manager, "notify_remote_push", True))
+        self._update_source = str(getattr(manager, "update_source", "direct") or "direct")
+        self._update_mirror_prefix = str(
+            getattr(manager, "update_mirror_prefix", "https://gh-proxy.com") or ""
+        )
+        self._update_proxy = str(getattr(manager, "update_proxy", "") or "")
         self._appearance_mode = str(getattr(manager, "appearance_mode", "System") or "System")
         if self._appearance_mode == "Dark":
             self._dark = True
@@ -815,12 +826,14 @@ class Backend(QObject):
         self.changed.emit()
 
     def _persist_settings(self, host, port, name, file_port, key, save_path,
-                          text_mode, file_mode, sync_overrides=None):
+                          text_mode, file_mode, sync_overrides=None,
+                          update_overrides=None):
         if self.demo or self._manager is None:
             self.toast.emit("演示模式：未写入配置")
             return False
         manager = self._manager
         sync_overrides = sync_overrides or {}
+        update_overrides = update_overrides or {}
         try:
             values = validate_client_settings(
                 host, port, name, file_port, key, save_path,
@@ -849,9 +862,15 @@ class Backend(QObject):
                 notify_remote_push=sync_overrides.get(
                     "notify_remote_push", getattr(manager, "notify_remote_push", True)
                 ),
-                update_source=getattr(manager, "update_source", "direct"),
-                update_mirror_prefix=getattr(manager, "update_mirror_prefix", ""),
-                update_proxy=getattr(manager, "update_proxy", ""),
+                update_source=update_overrides.get(
+                    "update_source", getattr(manager, "update_source", "direct")
+                ),
+                update_mirror_prefix=update_overrides.get(
+                    "update_mirror_prefix", getattr(manager, "update_mirror_prefix", "")
+                ),
+                update_proxy=update_overrides.get(
+                    "update_proxy", getattr(manager, "update_proxy", "")
+                ),
             )
         except ValueError as exc:
             self.toast.emit(f"保存失败：{exc}")
@@ -883,6 +902,9 @@ class Backend(QObject):
         self._file_ttl_minutes = _num_text(values["file_share_ttl_minutes"])
         self._share_download_limit = _num_text(values["share_download_limit"])
         self._notify_remote_push = values["notify_remote_push"]
+        self._update_source = values["update_source"]
+        self._update_mirror_prefix = values["update_mirror_prefix"]
+        self._update_proxy = values["update_proxy"]
         self._prepare_pairing()
         restart_message = "配置已保存，重启服务后生效"
         if self._manager_arg is not None:
@@ -930,6 +952,19 @@ class Backend(QObject):
             self._server_host, str(self._server_port), self._local_name,
             str(self._file_server_port), self._key, self._save_path,
             text_mode, file_mode, overrides,
+        )
+
+    @Slot(str, str, str, result=bool)
+    def save_update_source(self, mode, mirror_prefix, proxy):
+        overrides = {
+            "update_source": str(mode or "direct"),
+            "update_mirror_prefix": str(mirror_prefix or ""),
+            "update_proxy": str(proxy or ""),
+        }
+        return self._persist_settings(
+            self._server_host, str(self._server_port), self._local_name,
+            str(self._file_server_port), self._key, self._save_path,
+            self._text_mode, self._file_mode, None, overrides,
         )
 
     # ------------------------------------------------------------------ properties
@@ -991,6 +1026,9 @@ class Backend(QObject):
     fileShareTtlMinutes = Property(str, lambda self: self._file_ttl_minutes, notify=changed)
     shareDownloadLimit = Property(str, lambda self: self._share_download_limit, notify=changed)
     notifyRemotePush = Property(bool, lambda self: self._notify_remote_push, notify=changed)
+    updateSource = Property(str, lambda self: self._update_source, notify=changed)
+    updateMirrorPrefix = Property(str, lambda self: self._update_mirror_prefix, notify=changed)
+    updateProxy = Property(str, lambda self: self._update_proxy, notify=changed)
     serverVersion = Property(str, lambda self: self._server_version, notify=changed)
     addressesText = Property(str, lambda self: self._addresses_text, notify=changed)
     latestSummary = Property(str, lambda self: self._latest_summary, notify=changed)
