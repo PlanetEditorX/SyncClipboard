@@ -401,19 +401,44 @@ Item {
                         wrapMode: Text.WordWrap
                     }
                     Rectangle {
+                        x: 20
+                        y: 118
+                        width: parent.width - 160
+                        height: 7
+                        radius: 4
+                        color: theme.cardAlt
+                        border.width: 1
+                        border.color: theme.border
+                        visible: page.backend && (page.backend.updateState === "downloading" || page.backend.updateState === "cancelling" || page.backend.updateState === "ready")
+                        Rectangle {
+                            width: Math.max(2, (parent.width - 2) * (page.backend ? page.backend.updateProgress : 0) / 100)
+                            height: 5
+                            x: 1; y: 1
+                            radius: 3
+                            gradient: Gradient {
+                                orientation: Gradient.Horizontal
+                                GradientStop { position: 0.0; color: theme.accent }
+                                GradientStop { position: 1.0; color: theme.teal }
+                            }
+                        }
+                    }
+                    Rectangle {
                         anchors.right: parent.right
                         anchors.rightMargin: 20
                         y: parent.height - 50
-                        width: 116
+                        width: 124
                         height: 34
                         radius: 10
                         color: checkMouse.hovered ? theme.accentSoft : theme.cardAlt
                         border.width: 1
                         border.color: theme.border
-                        opacity: page.backend && page.backend.updateChecking ? 0.6 : 1.0
+                        opacity: page.backend && page.backend.updateButtonEnabled ? 1.0 : 0.6
                         Text {
                             anchors.centerIn: parent
-                            text: page.backend && page.backend.updateChecking ? "检查中…" : "检查更新"
+                            width: parent.width - 12
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignHCenter
+                            text: page.backend ? page.backend.updateButtonText : "检查更新"
                             color: theme.accentStrong
                             font.pixelSize: 12
                             font.weight: Font.DemiBold
@@ -423,9 +448,9 @@ Item {
                             id: checkMouse
                             anchors.fill: parent
                             hoverEnabled: true
-                            enabled: !(page.backend && page.backend.updateChecking)
+                            enabled: !page.backend || page.backend.updateButtonEnabled
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: page.backend.check_updates()
+                            onClicked: page.backend.primary_update_action()
                         }
                     }
                 }

@@ -349,17 +349,64 @@ class TestQmlPrototype(unittest.TestCase):
         from gui.qml_prototype.backend import Backend
 
         backend = Backend(demo=True)
+        backend._manager = object()  # 让保存/下载分支按非 demo 处理时也不误写配置
         toasts = []
         backend.toast.connect(toasts.append)
-        backend._apply_update_result(
-            '{"error":"","has_update":true,"latest":"1.13.0","current":"1.12.32"}'
-        )
+        with patch("gui.qml_prototype.backend.is_self_update_available", return_value=True):
+            backend._apply_update_result(
+                '{"error":"","has_update":true,"latest":"1.13.0","current":"1.12.32",'
+                '"download_url":"https://example.com/app.zip"}'
+            )
         self.assertTrue(backend.updateHasUpdate)
+        self.assertEqual(backend.updateState, "available")
+        self.assertEqual(backend.updateButtonText, "更新到 v1.13.0")
         self.assertIn("1.13.0", backend.updateMessage)
         backend._apply_update_result('{"error":"boom"}')
         self.assertFalse(backend.updateHasUpdate)
+        self.assertEqual(backend.updateState, "idle")
         self.assertIn("检查更新失败", backend.updateMessage)
         self.assertEqual(len(toasts), 2)
+
+    def test_update_download_flow_ready_then_apply(self):
+        import time
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        backend.demo = False
+        backend._update_download_url = "https://example.com/app.zip"
+        backend._update_latest_version = "1.13.0"
+        backend._update_state = "available"
+        toasts = []
+        backend.toast.connect(toasts.append)
+
+        def fake_download(url, path, progress=None, **kwargs):
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_bytes(b"zip")
+            if progress:
+                progress(40, 100)
+                progress(100, 100)
+
+        with patch("gui.qml_prototype.backend.download_file", side_effect=fake_download), \
+             patch("gui.qml_prototype.backend.extract_package", return_value=Path("/tmp/payload")):
+            backend.start_update_download()
+            deadline = time.time() + 3
+            while backend.updateState != "ready" and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.02)
+        self.assertEqual(backend.updateState, "ready")
+        self.assertEqual(backend.updateProgress, 100)
+        self.assertEqual(backend.updateButtonText, "重启并更新")
+        self.assertIn("已就绪", backend.updateMessage)
+
+        fake_app = MagicMock()
+        with patch("gui.qml_prototype.backend.is_self_update_available", return_value=True), \
+             patch("gui.qml_prototype.backend.resolve_app_dir", return_value=Path("/app")), \
+             patch("gui.qml_prototype.backend.ensure_writable"), \
+             patch("gui.qml_prototype.backend.launch_updater") as launcher, \
+             patch("PySide6.QtGui.QGuiApplication.instance", return_value=fake_app):
+            backend.apply_update()
+        launcher.assert_called_once()
+        fake_app.quit.assert_called_once()
 
     def test_managed_quick_actions_call_tray_manager(self):
         from types import SimpleNamespace

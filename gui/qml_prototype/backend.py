@@ -5,6 +5,7 @@
 """
 
 import json
+import shutil
 import tempfile
 import threading
 from datetime import datetime, timedelta
@@ -17,8 +18,18 @@ from common.log_files import DEFAULT_SOURCE, LOG_SOURCES, read_log
 from common.updater import (
     APP_VERSION,
     PROJECT_PAGE,
+    UpdateCancelled,
     UpdateSource,
     check_for_update,
+    download_file,
+)
+from common.update_apply import (
+    UpdateError,
+    ensure_writable,
+    extract_package,
+    is_self_update_available,
+    launch_updater,
+    resolve_app_dir,
 )
 from common.utils import BASE_DIR, open_path, open_url
 from gui.config_manager import ConfigManager
@@ -256,6 +267,8 @@ class Backend(QObject):
     _pollResult = Signal(str)
     _doctorResult = Signal(str)
     _updateResult = Signal(str)
+    _updateFlowResult = Signal(str)
+    _updateProgress = Signal(int)
 
     def __init__(self, demo=False, manager=None):
         super().__init__()
@@ -286,6 +299,13 @@ class Backend(QObject):
         self._update_message = f"当前版本 v{APP_VERSION}"
         self._update_checking = False
         self._update_has_update = False
+        self._update_state = "idle"
+        self._update_progress = 0
+        self._update_latest_version = ""
+        self._update_download_url = ""
+        self._update_pending_payload = None
+        self._update_work_dir = None
+        self._update_cancel_event = None
         self._auto_start = False
         self._sync_dirty = False
         self._appearance_mode = "System"
@@ -344,6 +364,8 @@ class Backend(QObject):
         self._pollResult.connect(self._apply_poll)
         self._doctorResult.connect(self._apply_doctor)
         self._updateResult.connect(self._apply_update_result)
+        self._updateFlowResult.connect(self._apply_update_flow)
+        self._updateProgress.connect(self._apply_update_progress)
 
         if self.demo:
             self._apply_demo()
@@ -829,38 +851,43 @@ class Backend(QObject):
     # ------------------------------------------------------------------ updates
     @Slot()
     def check_updates(self):
-        if self._update_checking:
+        if self._update_checking or self._update_state in ("downloading", "cancelling"):
             return
         if self.demo:
             self._update_message = f"演示模式：已是最新版本 v{APP_VERSION}"
             self._update_has_update = False
+            self._update_state = "idle"
             self.changed.emit()
             self.toast.emit("演示模式：已是最新版本")
             return
         self._update_checking = True
+        self._update_state = "checking"
         self._update_message = "正在检查更新…"
         self.changed.emit()
         threading.Thread(
             target=self._update_worker, name="qml-update-check", daemon=True
         ).start()
 
+    def _update_source_object(self):
+        return UpdateSource(
+            mode=self._update_source,
+            mirror_prefix=self._update_mirror_prefix,
+            proxy=self._update_proxy,
+        )
+
     def _update_worker(self):
         try:
-            source = UpdateSource(
-                mode=self._update_source,
-                mirror_prefix=self._update_mirror_prefix,
-                proxy=self._update_proxy,
-            )
-            result = check_for_update(source=source)
+            result = check_for_update(source=self._update_source_object())
             payload = {
                 "error": result.error or "",
                 "has_update": bool(result.has_update),
                 "latest": result.latest_version or "",
                 "current": result.current_version or APP_VERSION,
+                "download_url": result.download_url or "",
             }
         except Exception as exc:  # noqa: BLE001
             payload = {"error": str(exc), "has_update": False, "latest": "",
-                       "current": APP_VERSION}
+                       "current": APP_VERSION, "download_url": ""}
         self._updateResult.emit(json.dumps(payload, ensure_ascii=False))
 
     @Slot(str)
@@ -871,22 +898,187 @@ class Backend(QObject):
         except (TypeError, ValueError):
             data = {"error": "响应解析失败"}
         error = str(data.get("error") or "")
+        latest = str(data.get("latest") or "")
+        download_url = str(data.get("download_url") or "")
+        self._update_latest_version = latest
+        self._update_download_url = download_url
         if error:
+            self._update_state = "idle"
             self._update_message = f"检查更新失败：{error}"
             self._update_has_update = False
-        elif data.get("has_update"):
+        elif data.get("has_update") and download_url and is_self_update_available():
+            self._update_state = "available"
             self._update_has_update = True
+            self._update_message = f"发现新版本 v{latest}（当前 v{data.get('current')}）"
+        elif data.get("has_update") and not is_self_update_available():
+            self._update_state = "idle"
+            self._update_has_update = False
             self._update_message = (
-                f"发现新版本 v{data.get('latest')}（当前 v{data.get('current')}），"
-                "请到 Releases 下载安装包"
+                f"发现新版本 v{latest}，当前为源码运行，请前往 Releases 下载"
             )
+        elif data.get("has_update"):
+            self._update_state = "idle"
+            self._update_has_update = False
+            self._update_message = f"发现新版本 v{latest}，但未找到 Windows 安装包"
         else:
+            self._update_state = "idle"
             self._update_has_update = False
             self._update_message = (
                 f"已是最新版本 v{data.get('current') or APP_VERSION}"
             )
         self.changed.emit()
         self.toast.emit(self._update_message)
+
+    @Slot()
+    def primary_update_action(self):
+        if self._update_state == "available":
+            self.start_update_download()
+        elif self._update_state == "downloading":
+            self.cancel_update()
+        elif self._update_state == "ready":
+            self.apply_update()
+        elif self._update_state not in ("checking", "cancelling"):
+            self.check_updates()
+
+    @Slot()
+    def start_update_download(self):
+        if self.demo or not self._update_download_url:
+            self.toast.emit("演示模式：仅展示界面，不执行更新下载")
+            return
+        if self._update_state != "available":
+            return
+        self._update_state = "downloading"
+        self._update_progress = 0
+        self._update_cancel_event = threading.Event()
+        self._update_message = f"正在下载更新 v{self._update_latest_version}…"
+        self.changed.emit()
+        threading.Thread(
+            target=self._update_download_worker, name="qml-update-download", daemon=True
+        ).start()
+
+    def _update_download_worker(self):
+        work_dir = Path(tempfile.mkdtemp(prefix="syncclipboard_update_"))
+        cancel_event = self._update_cancel_event
+        last_percent = [-1]
+
+        def progress(downloaded, total):
+            if not total:
+                return
+            percent = int(downloaded * 100 / total)
+            if percent != last_percent[0]:
+                last_percent[0] = percent
+                self._updateProgress.emit(percent)
+
+        try:
+            zip_path = work_dir / "update.zip"
+            download_file(
+                self._update_download_url,
+                zip_path,
+                progress=progress,
+                source=self._update_source_object(),
+                cancel_event=cancel_event,
+            )
+            payload = extract_package(zip_path, work_dir / "payload")
+        except UpdateCancelled:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            self._updateFlowResult.emit(json.dumps({"status": "cancelled"}))
+            return
+        except Exception as exc:  # noqa: BLE001
+            shutil.rmtree(work_dir, ignore_errors=True)
+            self._updateFlowResult.emit(
+                json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
+            )
+            return
+        self._updateFlowResult.emit(
+            json.dumps({
+                "status": "ready",
+                "payload": str(payload),
+                "work_dir": str(work_dir),
+            }, ensure_ascii=False)
+        )
+
+    @Slot(int)
+    def _apply_update_progress(self, percent):
+        if self._update_state not in ("downloading", "cancelling"):
+            return
+        self._update_progress = max(0, min(100, int(percent)))
+        self._update_message = f"正在下载更新… {self._update_progress}%"
+        self.changed.emit()
+
+    @Slot(str)
+    def _apply_update_flow(self, raw):
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            data = {"status": "error", "message": "更新响应解析失败"}
+        status = data.get("status")
+        if status == "cancelled":
+            self._update_state = "available"
+            self._update_progress = 0
+            self._update_message = "已取消下载，临时文件已清理；可重新下载"
+            self.changed.emit()
+            self.toast.emit(self._update_message)
+        elif status == "ready":
+            self._update_state = "ready"
+            self._update_progress = 100
+            self._update_pending_payload = data.get("payload")
+            self._update_work_dir = data.get("work_dir")
+            self._update_message = (
+                f"更新 v{self._update_latest_version} 已就绪，重启后生效"
+            )
+            self.changed.emit()
+            self.toast.emit(self._update_message)
+        else:
+            self._update_state = "idle"
+            self._update_progress = 0
+            self._update_message = f"更新失败：{data.get('message') or '未知错误'}"
+            self.changed.emit()
+            self.toast.emit(self._update_message)
+
+    @Slot()
+    def cancel_update(self):
+        if self._update_state not in ("downloading", "cancelling"):
+            return
+        event = self._update_cancel_event
+        if event is None or event.is_set():
+            return
+        event.set()
+        self._update_state = "cancelling"
+        self._update_message = "正在取消下载…"
+        self.changed.emit()
+
+    @Slot()
+    def apply_update(self):
+        if self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行更新")
+            return
+        if self._update_state != "ready":
+            return
+        if not is_self_update_available():
+            self.toast.emit("源码运行不支持自动更新，请前往 Releases 下载")
+            return
+        try:
+            app_dir = resolve_app_dir()
+            ensure_writable(app_dir)
+            launch_updater(
+                app_dir, self._update_pending_payload, self._update_work_dir
+            )
+        except UpdateError as exc:
+            self._update_state = "idle"
+            self._update_message = f"更新失败：{exc}"
+            self.changed.emit()
+            self.toast.emit(self._update_message)
+            return
+        self._update_message = "正在重启以完成更新…"
+        self.changed.emit()
+        if self._manager_arg is not None:
+            self._manager_arg.quit_app()
+        else:
+            from PySide6.QtGui import QGuiApplication
+
+            app = QGuiApplication.instance()
+            if app is not None:
+                app.quit()
 
     # ------------------------------------------------------------------ clients
     def _api_base(self):
@@ -1225,6 +1417,10 @@ class Backend(QObject):
     updateMessage = Property(str, lambda self: self._update_message, notify=changed)
     updateChecking = Property(bool, lambda self: self._update_checking, notify=changed)
     updateHasUpdate = Property(bool, lambda self: self._update_has_update, notify=changed)
+    updateState = Property(str, lambda self: self._update_state, notify=changed)
+    updateProgress = Property(int, lambda self: self._update_progress, notify=changed)
+    updateButtonText = Property(str, lambda self: self._update_button_text(), notify=changed)
+    updateButtonEnabled = Property(bool, lambda self: self._update_button_enabled(), notify=changed)
     autoStart = Property(bool, lambda self: self._auto_start, notify=changed)
     serverVersion = Property(str, lambda self: self._server_version, notify=changed)
     addressesText = Property(str, lambda self: self._addresses_text, notify=changed)
@@ -1242,6 +1438,23 @@ class Backend(QObject):
     downloadSummary = Property(str, lambda self: self._download_summary, notify=changed)
     canManage = Property(bool, lambda self: self._can_manage, notify=changed)
     clientsSummary = Property(str, lambda self: self._clients_summary, notify=changed)
+
+    def _update_button_text(self):
+        state = self._update_state
+        if state == "checking":
+            return "检查中…"
+        if state == "available":
+            return f"更新到 v{self._update_latest_version}"
+        if state == "downloading":
+            return "取消下载"
+        if state == "cancelling":
+            return "取消中…"
+        if state == "ready":
+            return "重启并更新"
+        return "检查更新"
+
+    def _update_button_enabled(self):
+        return self._update_state not in ("checking", "cancelling")
 
     def _mask_key(self):
         if not self._key:
