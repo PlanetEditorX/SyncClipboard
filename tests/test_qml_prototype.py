@@ -35,6 +35,12 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertEqual(len(backend.downloadSessions), 2)
         self.assertEqual(len(backend.downloadEvents), 3)
         self.assertIn("传输中", backend.downloadSummary)
+        self.assertTrue(backend.canManage)
+        self.assertIn("在线 2", backend.clientsSummary)
+        first = backend.devices[0]
+        self.assertEqual(first["pushTotal"], 42)
+        self.assertEqual(first["pushRateText"], "95.2%")
+        self.assertEqual(first["actionLabel"], "黑名单")
 
     def test_preview_modes_update_without_touching_config(self):
         from gui.qml_prototype.backend import Backend
@@ -137,6 +143,18 @@ class TestQmlPrototype(unittest.TestCase):
             self.assertEqual(window.property("activePage"), page)
         self.app.processEvents()
         window.close()
+
+    def test_demo_client_actions_do_not_call_server(self):
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        toasts = []
+        backend.toast.connect(toasts.append)
+        with patch("gui.qml_prototype.backend.requests.post") as post:
+            self.assertFalse(backend.remove_client("PLOT-PC"))
+            self.assertFalse(backend.set_blacklist("PLOT-PC", True))
+        post.assert_not_called()
+        self.assertTrue(all("演示模式" in message for message in toasts))
 
     def test_load_log_reads_requested_source(self):
         from types import SimpleNamespace

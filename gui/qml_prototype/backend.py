@@ -59,11 +59,14 @@ DEMO_HISTORY = [
 
 DEMO_DEVICES = [
     {"local_name": "DESKTOP-PC", "os": "Windows", "ip": "192.168.1.24",
-     "port": 8899, "online": True, "is_server": True},
+     "port": 8899, "online": True, "is_server": True,
+     "push_total": 42, "push_ok": 40, "last_alive": "刚刚", "blacklisted": False},
     {"local_name": "熊熊的 iPhone", "os": "iOS", "ip": "192.168.1.31",
-     "port": 0, "online": True, "is_server": False},
+     "port": 0, "online": True, "is_server": False,
+     "push_total": 18, "push_ok": 6, "last_alive": "1 分钟前", "blacklisted": False},
     {"local_name": "NOTEBOOK", "os": "Windows", "ip": "192.168.1.27",
-     "port": 8899, "online": None, "is_server": False},
+     "port": 8899, "online": None, "is_server": False,
+     "push_total": 15, "push_ok": 11, "last_alive": "今天 09:41", "blacklisted": False},
 ]
 
 DEMO_DOWNLOAD_SESSIONS = [
@@ -208,6 +211,12 @@ def _normalize_device(entry):
     role = " · 本机" if entry.get("is_server") else ""
     meta = f"{os_name} · {ip}" + (f" · {port}" if port else "") + role
     avatar = name[:1].upper() if name else "?"
+    push_total = int(entry.get("push_total") or 0)
+    push_ok = int(entry.get("push_ok") or 0)
+    rate = entry.get("push_rate")
+    if rate is None and push_total:
+        rate = round(push_ok * 100.0 / push_total, 1)
+    last_alive = entry.get("last_alive") or entry.get("last_seen") or ""
     return {
         "name": name,
         "meta": meta,
@@ -215,6 +224,16 @@ def _normalize_device(entry):
         "statusKind": status_kind,
         "avatar": avatar,
         "online": online,
+        "os": os_name,
+        "ip": ip,
+        "port": int(port or 0),
+        "isServer": bool(entry.get("is_server")),
+        "blacklisted": bool(entry.get("blacklisted")),
+        "pushTotal": push_total,
+        "pushOk": push_ok,
+        "pushRateText": f"{rate:.1f}%" if isinstance(rate, (int, float)) else "—",
+        "lastAliveText": _human_time(last_alive),
+        "actionLabel": "解除黑名单" if entry.get("blacklisted") else "黑名单",
     }
 
 
@@ -263,6 +282,8 @@ class Backend(QObject):
         self._download_sessions = []
         self._download_events = []
         self._download_summary = "暂无下载记录"
+        self._can_manage = False
+        self._clients_summary = ""
 
         self._load_config()
         if self.demo:
@@ -372,6 +393,8 @@ class Backend(QObject):
         self._download_sessions = [_normalize_download_session(row) for row in DEMO_DOWNLOAD_SESSIONS]
         self._download_events = [_normalize_download_event(row) for row in DEMO_DOWNLOAD_EVENTS]
         self._download_summary = "1 个传输中 · 已完成 1 次 · 累计已发 194.7 MB"
+        self._can_manage = True
+        self._clients_summary = "共 3 台 · 在线 2 · 轮询 1 · 黑名单 0 · 推送率 80.0%"
         self.changed.emit()
 
     # ------------------------------------------------------------------ polling
@@ -401,6 +424,8 @@ class Backend(QObject):
             "downloadSessions": [],
             "downloadEvents": [],
             "downloadSummary": "暂无下载记录",
+            "canManage": False,
+            "clientsSummary": "",
         }
         try:
             status = requests.get(f"{base}/status", timeout=REQUEST_TIMEOUT)
@@ -465,6 +490,16 @@ class Backend(QObject):
                         for entry in (data.get("clients") or [])
                         if isinstance(entry, dict)
                     ]
+                    payload["canManage"] = bool(data.get("can_manage"))
+                    summary = data.get("summary") or {}
+                    rate = summary.get("push_rate")
+                    rate_text = f"{rate:.1f}%" if isinstance(rate, (int, float)) else "—"
+                    payload["clientsSummary"] = (
+                        f"共 {summary.get('total', len(payload['devices']))} 台 · "
+                        f"在线 {summary.get('online', 0)} · "
+                        f"轮询 {summary.get('polling', summary.get('unknown', 0))} · "
+                        f"黑名单 {summary.get('blacklisted', 0)} · 推送率 {rate_text}"
+                    )
         except requests.RequestException:
             pass
         try:
@@ -531,6 +566,8 @@ class Backend(QObject):
         self._download_sessions = data.get("downloadSessions") or []
         self._download_events = data.get("downloadEvents") or []
         self._download_summary = str(data.get("downloadSummary") or "暂无下载记录")
+        self._can_manage = bool(data.get("canManage"))
+        self._clients_summary = str(data.get("clientsSummary") or "")
         self._load_outbox_count()
         self.changed.emit()
 
@@ -571,6 +608,68 @@ class Backend(QObject):
         failed = sum(1 for item in self._doctor_items if not item.get("ok"))
         self._doctor_summary = "全部检查通过" if failed == 0 else f"{failed} 项异常"
         self.changed.emit()
+
+    # ------------------------------------------------------------------ clients
+    def _api_base(self):
+        host = str(self._server_host or "").strip()
+        if host.lower() in {"127.0.0.1", "localhost", "::1", "[::1]", ""}:
+            host = "127.0.0.1"
+        return f"http://{host}:{self._server_port}"
+
+    def _client_action(self, path, payload, ok_message, fail_prefix):
+        if self.demo:
+            self.toast.emit("演示模式：不会修改服务端名单")
+            return False
+        if self._manager is None:
+            self.toast.emit("配置未加载，无法管理客户端")
+            return False
+        try:
+            resp = requests.post(
+                f"{self._api_base()}{path}",
+                headers={"key": self._key},
+                json=payload,
+                timeout=REQUEST_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            self.toast.emit(f"{fail_prefix}：{exc}")
+            return False
+        if resp.status_code == 200:
+            self.toast.emit(ok_message)
+            self.refresh()
+            return True
+        message = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                message = str(body.get("message") or "")
+        except ValueError:
+            pass
+        self.toast.emit(f"{fail_prefix}：{message or f'HTTP {resp.status_code}'}")
+        return False
+
+    @Slot(str, result=bool)
+    def remove_client(self, name):
+        name = str(name or "").strip()
+        if not name:
+            return False
+        return self._client_action(
+            "/clients/delete",
+            {"local_name": name},
+            f"已移除「{name}」；设备再连上会自动登记回来",
+            "移除失败",
+        )
+
+    @Slot(str, bool, result=bool)
+    def set_blacklist(self, name, block):
+        name = str(name or "").strip()
+        if not name:
+            return False
+        return self._client_action(
+            "/clients/blacklist",
+            {"local_name": name, "block": bool(block)},
+            f"已将「{name}」加入黑名单" if block else f"已解除「{name}」黑名单",
+            "操作失败",
+        )
 
     # ------------------------------------------------------------------ logs
     @Slot(str)
@@ -746,6 +845,8 @@ class Backend(QObject):
     downloadSessions = Property("QVariantList", lambda self: self._download_sessions, notify=changed)
     downloadEvents = Property("QVariantList", lambda self: self._download_events, notify=changed)
     downloadSummary = Property(str, lambda self: self._download_summary, notify=changed)
+    canManage = Property(bool, lambda self: self._can_manage, notify=changed)
+    clientsSummary = Property(str, lambda self: self._clients_summary, notify=changed)
 
     def _mask_key(self):
         if not self._key:
