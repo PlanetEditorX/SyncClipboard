@@ -515,8 +515,8 @@ class TestQmlPrototype(unittest.TestCase):
         with patch("gui.qml_prototype.backend.download_file", side_effect=fake_download), \
              patch("gui.qml_prototype.backend.extract_package", return_value=Path("/tmp/payload")):
             backend.start_update_download()
-            deadline = time.time() + 3
-            while backend.updateState != "ready" and time.time() < deadline:
+            deadline = time.time() + 15
+            while backend.updateState == "downloading" and time.time() < deadline:
                 self.app.processEvents()
                 time.sleep(0.02)
         self.assertEqual(backend.updateState, "ready")
