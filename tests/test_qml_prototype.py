@@ -304,6 +304,30 @@ class TestQmlPrototype(unittest.TestCase):
         window.setProperty("visible", False)
         window.close()
 
+    def test_qml_main_window_adapter_matches_tray_interface(self):
+        from types import SimpleNamespace
+        from gui.qml_prototype.backend import Backend
+        from gui.qml_prototype.window import QmlMainWindow
+
+        snapshot = SimpleNamespace(
+            ok=True, text="adapter log", title="服务日志",
+            line_count=1, path=Path("server.log"), truncated=False,
+        )
+        with patch.object(Backend, "refresh", lambda self: None), \
+             patch("gui.qml_prototype.backend.read_log", return_value=snapshot):
+            adapter = QmlMainWindow(manager=None)
+            self.assertTrue(adapter.ok)
+            adapter.backend._timer.stop()
+            self.assertTrue(adapter.isHidden())
+            adapter.show_window()
+            self.assertFalse(adapter.isHidden())
+            adapter.open_log_view("server")
+            self.assertEqual(adapter.qml_window.property("activePage"), "logs")
+            self.assertIn("adapter log", adapter.backend.logText)
+            adapter.hide_window()
+            self.assertTrue(adapter.isHidden())
+            adapter.qml_window.close()
+
     def test_copy_text_updates_clipboard(self):
         from PySide6.QtGui import QGuiApplication
         from gui.qml_prototype.backend import Backend

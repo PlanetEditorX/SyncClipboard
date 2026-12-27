@@ -7,7 +7,7 @@ common 层不依赖图形库，所以这里把 Qt 实现注入 ui_bridge，
 import logging
 from pathlib import Path
 
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
 
 from common import ui_bridge
 from gui.qt_theme import app_icon
@@ -19,7 +19,10 @@ def _parent():
     window = ui_bridge.get_main_window()
     # 点 Windows 通知时主窗口往往收在托盘里。拿一个不可见的窗口当模态框
     # parent，弹窗可能跟着隐藏或落到别的屏幕后面，用户关不掉、任务也卡住。
-    return window if window is not None and window.isVisible() else None
+    # QML 窗口不是 QWidget，不能直接当 QDialog/QMessageBox 的 parent。
+    if window is None or not isinstance(window, QWidget) or not window.isVisible():
+        return None
+    return window
 
 
 def info_message(title, message):

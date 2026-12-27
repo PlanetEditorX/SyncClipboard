@@ -7,8 +7,8 @@ Window {
     height: 860
     minimumWidth: 1060
     minimumHeight: 680
-    visible: true
-    title: "SyncClipboard · QML 原型"
+    visible: false
+    title: "SyncClipboard"
     color: theme.bg
 
     property string activePage: "overview"

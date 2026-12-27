@@ -29,3 +29,51 @@ def load_qml_window(manager=None, demo=False, theme=None):
     roots = engine.rootObjects()
     window = roots[0] if roots else None
     return engine, backend, window
+
+
+class QmlMainWindow:
+    """托盘需要的窗口适配器：方法名与旧 MainWindow 保持一致。"""
+
+    def __init__(self, manager=None):
+        self.manager = manager
+        self.engine, self.backend, self.qml_window = load_qml_window(manager=manager)
+        self.ok = self.qml_window is not None
+
+    def show_window(self):
+        if not self.ok:
+            return
+        self.qml_window.show()
+        try:
+            self.qml_window.requestActivate()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def hide_window(self):
+        if self.ok:
+            self.qml_window.hide()
+
+    def isHidden(self):
+        if not self.ok:
+            return True
+        return not self.qml_window.isVisible()
+
+    def refresh_status(self):
+        if not self.ok:
+            return
+        self.backend._update_service_state()
+        self.backend.changed.emit()
+
+    def open_log_view(self, source="server"):
+        if not self.ok:
+            return
+        self.qml_window.setProperty("activePage", "logs")
+        self.backend.load_log(source)
+        self.show_window()
+
+    def on_local_server_host_applied(self, host=None):
+        if not self.ok:
+            return
+        self.backend._load_config()
+        self.backend._prepare_pairing()
+        self.backend.changed.emit()
+        self.backend.refresh()

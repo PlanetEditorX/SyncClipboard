@@ -226,9 +226,11 @@ class TrayManager(QObject):
         self.watcher = FileWatcherHandler(self.clipboard_handler, self.config)
 
         self.window = None
+        self.legacy_window = None
         self.qml_engine = None
         self.qml_backend = None
         self.qml_window = None
+        self._qml_adapter = None
         self.tray = None
         self.menu = None
         self._actions = ServiceActionQueue(on_change=self._on_service_change)
@@ -358,8 +360,8 @@ class TrayManager(QObject):
 
         self.action_open = menu.addAction("打开 SyncClipboard")
         self.action_open.triggered.connect(self.show_main_window)
-        self.action_open_qml = menu.addAction("新版界面（QML 预览）")
-        self.action_open_qml.triggered.connect(self.open_qml_window)
+        self.action_open_legacy = menu.addAction("旧版界面（PySide6）")
+        self.action_open_legacy.triggered.connect(self.open_legacy_window)
         self.action_fetch = menu.addAction("获取共享文件")
         self.action_fetch.triggered.connect(self.fetch_shared_file)
         menu.addSeparator()
@@ -459,29 +461,43 @@ class TrayManager(QObject):
         else:
             post_to_main_thread_no_wait(self.window.show_window)
 
-    def open_qml_window(self, *_args):
-        """打开新版 Qt Quick/QML 界面（与正式 PySide6 窗口共用同一套服务与配置）。"""
+    def create_main_window(self):
+        """默认主窗口用 Qt Quick/QML；加载失败或显式指定时回退旧 PySide6 窗口。"""
+        legacy_forced = "--legacy-ui" in sys.argv or os.environ.get(
+            "SYNCCLIPBOARD_LEGACY_UI"
+        ) == "1"
+        if not legacy_forced:
+            try:
+                from gui.qml_prototype.window import QmlMainWindow
+
+                adapter = QmlMainWindow(manager=self)
+                if adapter.ok:
+                    self._qml_adapter = adapter
+                    self.qml_engine = adapter.engine
+                    self.qml_backend = adapter.backend
+                    self.qml_window = adapter.qml_window
+                    return adapter
+                logger.warning("QML 界面加载失败，回退旧 PySide6 窗口")
+            except Exception:  # noqa: BLE001
+                logger.exception("QML 界面初始化失败，回退旧 PySide6 窗口")
+        return MainWindow(self)
+
+    def open_legacy_window(self, *_args):
+        """兼容入口：打开旧版 PySide6 窗口（故障回退 / 对照排查用）。"""
         if threading.current_thread() is threading.main_thread():
-            self._open_qml_window()
+            self._open_legacy_window()
         else:
-            post_to_main_thread_no_wait(self._open_qml_window)
+            post_to_main_thread_no_wait(self._open_legacy_window)
 
-    def _open_qml_window(self):
-        if self.qml_engine is None or not self.qml_engine.rootObjects():
-            from gui.qml_prototype.window import load_qml_window
-
-            self.qml_engine, self.qml_backend, self.qml_window = load_qml_window(
-                manager=self
-            )
-            if self.qml_window is None:
-                logger.error("QML 界面加载失败")
-                return
-        window = self.qml_window
-        window.show()
+    def _open_legacy_window(self):
+        if self.legacy_window is None:
+            self.legacy_window = MainWindow(self)
+        self.legacy_window.show_window()
         try:
-            window.requestActivate()
+            self.legacy_window.raise_()
+            self.legacy_window.activateWindow()
         except Exception:  # noqa: BLE001
-            logger.debug("QML 窗口激活请求失败", exc_info=True)
+            logger.debug("旧版窗口激活失败", exc_info=True)
 
     def hide_main_window(self, *_args):
         if self.window is None:
@@ -595,8 +611,10 @@ class TrayManager(QObject):
             getattr(self.config, "file_share_ttl_minutes", 30) * 60
         )
 
-        self.window = MainWindow(self)
-        ui_bridge.set_main_window(self.window)
+        self.window = self.create_main_window()
+        ui_bridge.set_main_window(
+            self.window if isinstance(self.window, MainWindow) else None
+        )
 
         restore_server = bool(self.config.server_running)
         restore_client = bool(self.config.client_running)
