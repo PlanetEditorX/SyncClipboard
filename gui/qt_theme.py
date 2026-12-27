@@ -30,7 +30,9 @@ FONT_FAMILY = "Microsoft YaHei UI"
 FONT_FALLBACK = "Segoe UI Variable, Segoe UI, sans-serif"
 
 LIGHT = {
-    "bg": "#F4F7FB",
+    "bg": "#F3F6FB",
+    "sidebar": "#FFFFFF",
+    "sidebar_border": "#E4EAF2",
     "card": "#FFFFFF",
     "card_alt": "#F8FAFC",
     "border": "#E2E8F0",
@@ -40,7 +42,7 @@ LIGHT = {
     "accent_hover": "#2563EB",
     "accent_soft": "#EAF2FF",
     "accent_soft_border": "#CFE0FF",
-    "success": "#22C55E",
+    "success": "#16A34A",
     "warning": "#F59E0B",
     "danger": "#EF4444",
     "on_accent": "#FFFFFF",
@@ -48,19 +50,21 @@ LIGHT = {
 
 DARK = {
     "bg": "#080D18",
+    "sidebar": "#0C1322",
+    "sidebar_border": "#1E2A40",
     "card": "#111827",
     "card_alt": "#172033",
     "border": "#263248",
     "text": "#F8FAFC",
     "muted": "#93A4BC",
-    "accent": "#3B82F6",
-    "accent_hover": "#2563EB",
+    "accent": "#5B9BFF",
+    "accent_hover": "#3B82F6",
     "accent_soft": "#0D2245",
     "accent_soft_border": "#1E4B86",
     "success": "#22C55E",
     "warning": "#F59E0B",
     "danger": "#EF4444",
-    "on_accent": "#FFFFFF",
+    "on_accent": "#0A1220",
 }
 
 APPEARANCE_LABELS = {"System": "跟随系统", "Light": "浅色", "Dark": "深色"}
@@ -114,8 +118,56 @@ def build_qss(p):
     }}
     QMainWindow, QDialog {{ background: {p['bg']}; }}
     #Page {{ background: {p['bg']}; }}
+    QLabel#PageHeading {{ color: {p['text']}; }}
+    #ContentArea {{ background: {p['bg']}; }}
     QScrollArea {{ background: transparent; border: none; }}
     QScrollArea > QWidget > QWidget {{ background: transparent; }}
+
+    QFrame#Sidebar {{
+        background: {p['sidebar']};
+        border: none;
+        border-right: 1px solid {p['sidebar_border']};
+    }}
+    QLabel#SidebarBrand {{ font-size: 15px; font-weight: 700; }}
+    QLabel#SidebarCaption {{ font-size: 11px; color: {p['muted']}; }}
+    QLabel#SidebarSection {{
+        font-size: 10px;
+        font-weight: 700;
+        color: {p['muted']};
+        padding: 10px 8px 2px 8px;
+    }}
+    QPushButton#Nav {{
+        background: transparent;
+        border: none;
+        border-radius: 9px;
+        padding: 9px 12px;
+        text-align: left;
+        font-size: 13px;
+        color: {p['muted']};
+    }}
+    QPushButton#Nav:hover {{
+        background: {p['card_alt']};
+        color: {p['text']};
+    }}
+    QPushButton#Nav:checked {{
+        background: {p['accent_soft']};
+        color: {p['accent']};
+        font-weight: 600;
+    }}
+    QPushButton#SidebarAction {{
+        background: transparent;
+        border: none;
+        border-radius: 9px;
+        padding: 8px 12px;
+        text-align: left;
+        font-size: 12px;
+        color: {p['muted']};
+    }}
+    QPushButton#SidebarAction:hover {{
+        background: {p['card_alt']};
+        color: {p['text']};
+    }}
+    QLabel#PageHeading {{ font-size: 18px; font-weight: 700; }}
 
     QFrame#Card {{
         background: {p['card']};

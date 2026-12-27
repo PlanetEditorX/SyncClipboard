@@ -15,7 +15,7 @@ from pathlib import Path
 from datetime import datetime
 from common.notification import show_confirm_notification, show_notification
 from common.notify_ledger import claim as claim_notification
-from common.utils import SAFE_POST
+from common.utils import BASE_DIR, SAFE_POST
 from client.folder_manifest import (
     MANIFEST_MAX_ENTRIES,
     folder_display_name,
@@ -39,6 +39,67 @@ from gui.main_window import (
 from server.core.text_tracker import TextTracker
 
 logger = logging.getLogger("client")
+
+OUTBOX_FILE = Path(BASE_DIR) / "latest" / "client_outbox.json"
+MAX_OUTBOX_ITEMS = 50
+
+
+class PendingOutbox:
+    """离线发送队列：服务器不可达时暂存文本，恢复后按顺序补发。"""
+
+    def __init__(self, path=None):
+        self._path = path
+        self._lock = threading.Lock()
+
+    @property
+    def path(self):
+        return Path(self._path or OUTBOX_FILE)
+
+    def _load(self):
+        try:
+            with open(self.path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return []
+        if not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, dict) and item.get("content")]
+
+    def _save(self, items):
+        path = self.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(items, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+
+    def enqueue(self, text):
+        if not text:
+            return False
+        with self._lock:
+            items = [item for item in self._load() if item.get("content") != text]
+            items.append({"content": text, "queued_at": time.time()})
+            if len(items) > MAX_OUTBOX_ITEMS:
+                items = items[-MAX_OUTBOX_ITEMS:]
+            self._save(items)
+        return True
+
+    def remove(self, text):
+        with self._lock:
+            items = self._load()
+            kept = [item for item in items if item.get("content") != text]
+            if len(kept) == len(items):
+                return False
+            self._save(kept)
+        return True
+
+    def all(self):
+        with self._lock:
+            return self._load()
+
+    def count(self):
+        with self._lock:
+            return len(self._load())
 
 
 def _as_bool(value, default):
@@ -237,6 +298,9 @@ class SyncClient:
         # 全局锁，避免同时读写剪贴板
         self.clipboard_lock = threading.Lock()
         self.tracker = TextTracker()
+        self.outbox = PendingOutbox()
+        self._outbox_retry_at = 0.0
+        self._outbox_backoff = 5.0
         if self.file_server and hasattr(self.file_server, 'set_remote_text_handler'):
             self.file_server.set_remote_text_handler(self.apply_remote_text)
 
@@ -293,6 +357,8 @@ class SyncClient:
                 text_to_push = self._get_local_text_to_push()
                 # 只接收模式下仍要走完状态更新，免得重新打开发送时把旧内容补发出去
                 self._push_text_if_allowed(text_to_push)
+                if is_send_allowed(self.text_sync_mode):
+                    self._flush_outbox()
             except Exception as e:
                 logger.error(f"监听异常: {e}")
             time.sleep(0.5)
@@ -431,25 +497,58 @@ class SyncClient:
         except Exception:
             logger.exception("派发通知弹出失败")
 
-    def push_text(self, text):
+    def _post_text(self, text):
+        """把一段文本推到服务端；成功返回 True，失败返回 False（不抛异常）。"""
         try:
-            latest_global = self.tracker.get_global_latest()
-            if latest_global is None or latest_global["content"] != text:
-                resp = SAFE_POST(
-                    f"{self.server_url}/text_sync",
-                    json={
-                        "key": self.key,
-                        "content": text,
-                        "source": self.local_name
-                    },
-                    timeout=30
-                )
-                if resp.status_code == 200:
-                    logger.info(f"推送成功: {text[:50]}...")
-                else:
-                    logger.warning(f"推送失败: {resp.status_code} {resp.text}")
-        except Exception:
-            logger.exception("连接服务端失败")
+            resp = requests.post(
+                f"{self.server_url}/text_sync",
+                json={
+                    "key": self.key,
+                    "content": text,
+                    "source": self.local_name,
+                },
+                timeout=30,
+            )
+            if resp.status_code == 200:
+                logger.info(f"推送成功: {text[:50]}...")
+                return True
+            logger.warning(f"推送失败: {resp.status_code} {resp.text}")
+        except Exception as e:
+            logger.error(f"连接服务端失败: {e}")
+        return False
+
+    def _flush_outbox(self):
+        """按顺序补发离线期间暂存的文本；失败按退避重试（5s → 30s）。"""
+        if time.time() < self._outbox_retry_at:
+            return
+        items = self.outbox.all()
+        if not items:
+            self._outbox_backoff = 5.0
+            return
+        for item in items:
+            content = item.get("content")
+            if not content:
+                self.outbox.remove(content)
+                continue
+            if self._post_text(content):
+                self.outbox.remove(content)
+                self._outbox_backoff = 5.0
+                logger.info("离线队列补发成功（剩余 %d 条）", self.outbox.count())
+            else:
+                self._outbox_retry_at = time.time() + self._outbox_backoff
+                self._outbox_backoff = min(self._outbox_backoff * 2, 30.0)
+                return
+        self._outbox_retry_at = 0.0
+
+    def push_text(self, text):
+        latest_global = self.tracker.get_global_latest()
+        if latest_global is not None and latest_global["content"] == text:
+            return
+        if self._post_text(text):
+            self.outbox.remove(text)
+        else:
+            self.outbox.enqueue(text)
+            logger.warning("文本推送失败，已加入离线发送队列（共 %d 条）", self.outbox.count())
 
     def _share_port(self):
         """上报给服务端的下载端口：文件服务对象优先、配置次之、最后默认。

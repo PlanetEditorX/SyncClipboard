@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -69,8 +70,11 @@ from gui.main_window import (
     validate_client_settings,
 )
 from gui.qt_clients import ClientsDialog
+from gui.qt_doctor import DoctorDialog
 from gui.qt_download_records import DownloadRecordsDialog
+from gui.qt_history import HistoryDialog
 from gui.qt_log_view import LogViewer
+from gui.qt_pairing import PairingDialog
 from gui.qt_theme import (
     APPEARANCE_LABELS,
     APPEARANCE_MODES,
@@ -165,7 +169,7 @@ class ServiceCard(QFrame):
 
 
 class MainWindow(QMainWindow):
-    """单页控制台。"""
+    """侧边栏 + 分页控制台。"""
 
     def __init__(self, manager, parent=None):
         super().__init__(parent)
@@ -179,6 +183,9 @@ class MainWindow(QMainWindow):
         # 下载记录窗口复用同一个实例：关掉再开不叠窗口，定时器也随窗口停止
         self._download_records_dialog = None
         self._clients_dialog = None
+        self._history_dialog = None
+        self._doctor_dialog = None
+        self._pairing_dialog = None
         self._update_state = "idle"
         self._update_result = None
         self._pending_payload = None
@@ -190,7 +197,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("SyncClipboard")
         self.setWindowIcon(app_icon("active"))
-        self.setMinimumSize(780, 560)
+        self.setMinimumSize(940, 620)
 
         self._build()
         self.load_settings()
@@ -208,11 +215,41 @@ class MainWindow(QMainWindow):
         page.setObjectName("Page")
         self.setCentralWidget(page)
 
-        outer = QVBoxLayout(page)
+        outer = QHBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        outer.addWidget(self._build_header())
+        self.nav_buttons = {}
+        outer.addWidget(self._build_sidebar())
 
+        main = QWidget()
+        main.setObjectName("Page")
+        main_lay = QVBoxLayout(main)
+        main_lay.setContentsMargins(0, 0, 0, 0)
+        main_lay.setSpacing(0)
+        main_lay.addWidget(self._build_header())
+
+        self.stack = QStackedWidget()
+        self.stack.setObjectName("ContentArea")
+        main_lay.addWidget(self.stack, 1)
+        outer.addWidget(main, 1)
+
+        self._add_page(
+            "overview", "总览",
+            self._build_hero, self._build_service_cards,
+            self._build_quick_actions, self._build_footer,
+        )
+        self._add_page(
+            "sync", "同步设置", self._build_sync_controls,
+        )
+        self._add_page(
+            "logs", "运行日志", self._build_logs,
+        )
+        self._add_page(
+            "settings", "连接设置", self._build_settings,
+        )
+        self._switch_page("overview")
+
+    def _add_page(self, key, title, *builders):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -220,47 +257,133 @@ class MainWindow(QMainWindow):
 
         content = QWidget()
         content.setObjectName("Page")
-        self.body = QVBoxLayout(content)
-        self.body.setContentsMargins(22, 20, 22, 22)
-        self.body.setSpacing(14)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(24, 20, 24, 24)
+        layout.setSpacing(14)
         scroll.setWidget(content)
-        outer.addWidget(scroll, 1)
 
-        self._build_hero()
-        self._build_service_cards()
-        self._build_sync_controls()
-        self._build_quick_actions()
-        self._build_logs()
-        self._build_settings()
-        self._build_footer()
+        previous_body = getattr(self, "body", None)
+        self.body = layout
+        for builder in builders:
+            builder()
+        layout.addStretch(1)
+        self.body = previous_body
+        self.stack.addWidget(scroll)
+
+    def _build_sidebar(self):
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(228)
+
+        lay = QVBoxLayout(sidebar)
+        lay.setContentsMargins(14, 18, 14, 16)
+        lay.setSpacing(6)
+
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
+        mark = QLabel("SC")
+        mark.setObjectName("AppMark")
+        mark.setFixedSize(38, 38)
+        mark.setAlignment(Qt.AlignCenter)
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        name = QLabel("SyncClipboard")
+        name.setObjectName("SidebarBrand")
+        caption = QLabel("跨设备同步中心")
+        caption.setObjectName("SidebarCaption")
+        titles.addWidget(name)
+        titles.addWidget(caption)
+        brand.addWidget(mark)
+        brand.addLayout(titles)
+        brand.addStretch(1)
+        lay.addLayout(brand)
+        lay.addSpacing(10)
+
+        section = QLabel("工作台")
+        section.setObjectName("SidebarSection")
+        lay.addWidget(section)
+        self._nav_group = []
+        for key, text, icon in (
+            ("overview", "总览", "◈"),
+            ("sync", "同步设置", "⇄"),
+            ("logs", "运行日志", "▤"),
+            ("settings", "连接设置", "⚙"),
+        ):
+            button = QPushButton(f"{icon}  {text}")
+            button.setObjectName("Nav")
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setMinimumHeight(40)
+            button.clicked.connect(lambda _checked=False, value=key: self._switch_page(value))
+            lay.addWidget(button)
+            self.nav_buttons[key] = button
+            self._nav_group.append(button)
+
+        tools = QLabel("工具")
+        tools.setObjectName("SidebarSection")
+        lay.addWidget(tools)
+        for text, handler in (
+            ("同步历史", self._show_history),
+            ("客户端管理", self._show_clients),
+            ("下载记录", self._show_download_records),
+            ("连接诊断", self._show_doctor),
+            ("扫码配对", self._show_pairing),
+        ):
+            button = QPushButton(text)
+            button.setObjectName("SidebarAction")
+            button.setCursor(Qt.PointingHandCursor)
+            button.setMinimumHeight(34)
+            button.clicked.connect(lambda _checked=False, fn=handler: fn())
+            lay.addWidget(button)
+
+        lay.addStretch(1)
+        appearance = QLabel("外观")
+        appearance.setObjectName("SidebarSection")
+        lay.addWidget(appearance)
+        lay.addWidget(self._build_appearance_selector())
+        return sidebar
+
+    def _switch_page(self, key):
+        titles = {
+            "overview": "总览",
+            "sync": "同步设置",
+            "logs": "运行日志",
+            "settings": "连接设置",
+        }
+        order = ["overview", "sync", "logs", "settings"]
+        if key not in order:
+            return
+        self.stack.setCurrentIndex(order.index(key))
+        for name, button in self.nav_buttons.items():
+            button.setChecked(name == key)
+        heading = getattr(self, "page_heading", None)
+        if heading is not None:
+            heading.setText(titles.get(key, ""))
 
     def _build_header(self):
         header = QFrame()
         header.setObjectName("Header")
-        header.setFixedHeight(84)
+        header.setFixedHeight(74)
 
         lay = QHBoxLayout(header)
-        lay.setContentsMargins(22, 0, 22, 0)
-        lay.setSpacing(13)
-
-        mark = QLabel("SC")
-        mark.setObjectName("AppMark")
-        mark.setFixedSize(44, 44)
-        mark.setAlignment(Qt.AlignCenter)
+        lay.setContentsMargins(24, 0, 24, 0)
+        lay.setSpacing(12)
 
         titles = QVBoxLayout()
         titles.setSpacing(1)
-        name = QLabel("SyncClipboard")
-        name.setObjectName("Title")
+        self.page_heading = QLabel("总览")
+        self.page_heading.setObjectName("PageHeading")
         subtitle = QLabel("跨设备剪贴板同步中心")
         subtitle.setObjectName("Subtitle")
-        titles.addWidget(name)
+        titles.addWidget(self.page_heading)
         titles.addWidget(subtitle)
 
-        lay.addWidget(mark)
+        self.header_hint = QLabel("")
+        self.header_hint.setObjectName("Hint")
+
         lay.addLayout(titles)
         lay.addStretch(1)
-        lay.addWidget(self._build_appearance_selector(), 0, Qt.AlignVCenter)
+        lay.addWidget(self.header_hint, 0, Qt.AlignVCenter)
         return header
 
     def _build_appearance_selector(self):
@@ -280,7 +403,7 @@ class MainWindow(QMainWindow):
             button.setObjectName("Segment")
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
-            button.setMinimumWidth(66)
+            button.setMinimumWidth(62)
             button.setFixedHeight(28)
             button.clicked.connect(lambda _checked=False, text=label: self._change_appearance(text))
             self.appearance_group.addButton(button)
@@ -586,6 +709,31 @@ class MainWindow(QMainWindow):
         row2.addWidget(self.clients_button, 1)
         row2.addWidget(self.quit_button, 1)
         lay.addLayout(row2)
+
+        row3 = QHBoxLayout()
+        row3.setSpacing(10)
+        self.history_button = QPushButton("同步历史")
+        self.history_button.setMinimumHeight(38)
+        self.history_button.setCursor(Qt.PointingHandCursor)
+        self.history_button.setToolTip("查看、搜索本机服务端保存的文本与文件同步时间线")
+        self.history_button.clicked.connect(self._show_history)
+
+        self.doctor_button = QPushButton("连接诊断")
+        self.doctor_button.setMinimumHeight(38)
+        self.doctor_button.setCursor(Qt.PointingHandCursor)
+        self.doctor_button.setToolTip("逐项检查服务端可达性、密钥、设备登记与文件服务端口")
+        self.doctor_button.clicked.connect(self._show_doctor)
+
+        self.pairing_button = QPushButton("扫码配对")
+        self.pairing_button.setMinimumHeight(38)
+        self.pairing_button.setCursor(Qt.PointingHandCursor)
+        self.pairing_button.setToolTip("生成包含服务器地址与密钥的二维码 / 配对链接")
+        self.pairing_button.clicked.connect(self._show_pairing)
+
+        row3.addWidget(self.history_button, 1)
+        row3.addWidget(self.doctor_button, 1)
+        row3.addWidget(self.pairing_button, 1)
+        lay.addLayout(row3)
         self.body.addWidget(card)
 
     def _build_logs(self):
@@ -1282,6 +1430,9 @@ class MainWindow(QMainWindow):
             self.welcome_title.setText("同步服务当前已暂停")
 
         self.welcome_detail.setText(self._connection_summary())
+        header_hint = getattr(self, "header_hint", None)
+        if header_hint is not None:
+            header_hint.setText(self._connection_summary())
 
         if not busy and self.settings_message.text() in (
             "配置已保存，正在重启客户端…",
@@ -1397,6 +1548,56 @@ class MainWindow(QMainWindow):
         self._clients_dialog.raise_()
         self._clients_dialog.activateWindow()
 
+    def _resolved_server_host(self):
+        host = str(getattr(self.config, "server_host", "") or "").strip()
+        if points_to_local_server(host) or not host:
+            return "127.0.0.1"
+        return host
+
+    def _show_history(self):
+        host = self._resolved_server_host()
+        port = getattr(self.config, "server_port", 8000)
+        key = getattr(self.config, "key", "")
+        if self._history_dialog is None:
+            self._history_dialog = HistoryDialog(
+                self, host=host, port=port, key=key
+            )
+        else:
+            self._history_dialog.set_endpoint(host=host, port=port, key=key)
+        self._history_dialog.show()
+        self._history_dialog.raise_()
+        self._history_dialog.activateWindow()
+
+    def _show_doctor(self):
+        if self._doctor_dialog is None:
+            self._doctor_dialog = DoctorDialog(self)
+            self._doctor_dialog.bind(
+                lambda: self.config,
+                lambda: self._safe_service_state(),
+            )
+        self._doctor_dialog.show()
+        self._doctor_dialog.raise_()
+        self._doctor_dialog.activateWindow()
+        self._doctor_dialog.start_diagnostics()
+
+    def _safe_service_state(self):
+        getter = getattr(self.manager, "get_service_state", None)
+        if getter is None:
+            return None
+        try:
+            return getter()
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _show_pairing(self):
+        if self._pairing_dialog is None:
+            self._pairing_dialog = PairingDialog(self, config=self.config)
+        else:
+            self._pairing_dialog.set_config(self.config)
+        self._pairing_dialog.show()
+        self._pairing_dialog.raise_()
+        self._pairing_dialog.activateWindow()
+
     def _open_config_folder(self):
         config_dir = BASE_DIR / "config"
         config_dir.mkdir(parents=True, exist_ok=True)
@@ -1463,6 +1664,9 @@ class MainWindow(QMainWindow):
             self.server_card.switch,
             self.client_card.switch,
             self.autostart_switch,
+            self.folder_sync_switch,
+            self.share_auto_cancel_switch,
+            self.notify_remote_push_switch,
         ):
             switch.setPaletteColors(self._palette)
         if self._log_viewer is not None:

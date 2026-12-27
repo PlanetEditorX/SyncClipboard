@@ -46,6 +46,8 @@ from server.core.file_handler import FileHandler
 from server.core.text_tracker import TextTracker
 from server.core.file_sync import LatestFileManager
 from server.core.file_latest import FileLatestTracker
+from server.core import sync_history
+from common.transfer_integrity import parse_content_range, write_resumable
 from common.utils import (BASE_DIR, get_default_server_host, isExpired,
                           fix_mojibake_filename, request_key_matches)
 from common.notification import show_notification
@@ -71,6 +73,7 @@ ONLINE_CHECK_TIMEOUT = 2    # 推送前的在线探测超时（原先 5 秒，�
 CLIENT_NOTIFY = {} # 客户端通知记录
 IOS_NOTIFY = {} # ios的通知文件
 CLIENT_TOUCH = {}  # (客户端名, seen|delivery) -> 最近一次写盘的时间戳
+SERVER_STARTED_AT = time.time()
 
 # 发送端文件服务端口兜底值。客户端偶尔会把 file_server 的端口传成 null
 # （对象还没就绪时），而 dict.get 在「键存在、值为 None」时不会回落到默认值，
@@ -1067,6 +1070,7 @@ def text_sync():
     # 用 force_latest：能走到这里说明已经确认是“用户手动复制”的新内容，
     # 以到达顺序为准，避免客户端时钟偏差导致新内容顶不上来（历史上同样表现为“手机拿不到新文字”）。
     tracker.update(item, force_latest=True)
+    sync_history.record(item)
     # 在需要时写入剪贴板（仅 Windows 服务器或启用了剪贴板功能时）
     copy_text_to_clipboard(content)
     load_clients_ip()
@@ -1103,6 +1107,7 @@ def sync():
         copy_text_to_clipboard(content)
         if not tracker.is_duplicate(item["id"]):
             tracker.update(item, force_latest=True)
+            sync_history.record(item)
             load_clients_ip()
             notify_clients("text")
         # latest_global = tracker.get_global_latest()
@@ -1140,8 +1145,13 @@ def get_latest():
     latest = tracker.get_global_latest()
     if latest is None:
         latest_global = {}
+        etag = "empty"
     else:
         latest_global = latest.copy()
+        etag = str(latest.get("id") or tracker.content_key(latest.get("content")))
+    # 客户端带上已收到的版本号时直接回 304，省掉整份文本重复传输
+    if request.headers.get("If-None-Match") == etag:
+        return "", 304, {"ETag": etag}
     # 如果提供了 source，且最新内容存在，且不是该客户端自己推送的，则自动标记粘贴
     if source and latest and latest.get("source") != source:
         client_last = tracker.data.get("clients", {}).get(source)
@@ -1176,7 +1186,9 @@ def get_latest():
                 "pasted": True
             }
 
-    return jsonify({"status": "ok", "latest_global": latest_global}), 200
+    response = jsonify({"status": "ok", "latest_global": latest_global})
+    response.headers["ETag"] = etag
+    return response, 200
 
 # ------------------- ios接口 -------------------
 @app.route('/ios/sync', methods=['POST'])
@@ -1209,6 +1221,7 @@ def iosSync():
         copy_text_to_clipboard(content)
         if not tracker.is_duplicate(item["id"]):
             tracker.update(item, force_latest=True)
+            sync_history.record(item)
             load_clients_ip()
             notify_clients("text")
         latest_global =  item
@@ -1653,6 +1666,7 @@ def file_sync():
 
     if success_count > 0:
         latest_file._save()
+        sync_history.record_shared_files(file_list, source)
         load_clients_ip()
         notify_clients("file")
 
@@ -1900,20 +1914,39 @@ def upload_file():
     if not file_data:
         return jsonify({"status": "error", "message": "未收到文件"}), 400
 
-    # 保存到文件
+    # 保存到文件（支持 Content-Range 分块续传 + SHA-256 校验）
     save_path = secure_save_path(SAVE_PATH, filename)
     if save_path is None:
         return jsonify({"status": "error", "message": "非法的文件路径"}), 400
 
-    with open(save_path, 'wb') as f:
-        f.write(file_data)
+    result = write_resumable(
+        save_path,
+        file_data,
+        parse_content_range(request.headers.get("Content-Range")),
+        request.headers.get("X-Content-SHA256"),
+    )
+    if not result["ok"]:
+        return jsonify({"status": "error", "message": result["message"]}), 400
+    if result["status"] == "partial":
+        return jsonify({
+            "status": "partial",
+            "message": "分块已接收，请继续上传",
+            "received": result["received"],
+            "next_offset": result["next_offset"],
+            "total": result["total"],
+        }), 202
 
-    logging.info(f"手机上传文件已保存: {save_path}")
+    logging.info(f"手机上传文件已保存: {save_path}（sha256={result['sha256']}）")
     source = unquote(request.headers.get("source", ""))
     touch_client(request.remote_addr, source, get_os_type(request.headers.get("User-Agent", "")))
     msg = f"来源：{source}\n文件：{filename}\n保存：{save_path}"
     show_notification("手机文件已保存", msg)
-    return jsonify({"status": "ok", "message": "文件上传成功","path": save_path}), 200
+    return jsonify({
+        "status": "ok",
+        "message": "文件上传成功",
+        "path": save_path,
+        "sha256": result["sha256"],
+    }), 200
 
 clear_files = []
 
@@ -2023,10 +2056,24 @@ def upload_file_to_download():
     if save_path is None:
         return jsonify({"status": "error", "message": "非法的文件路径"}), 400
 
-    with open(save_path, 'wb') as f:
-        f.write(file_data)
+    result = write_resumable(
+        save_path,
+        file_data,
+        parse_content_range(request.headers.get("Content-Range")),
+        request.headers.get("X-Content-SHA256"),
+    )
+    if not result["ok"]:
+        return jsonify({"status": "error", "message": result["message"]}), 400
+    if result["status"] == "partial":
+        return jsonify({
+            "status": "partial",
+            "message": "分块已接收，请继续上传",
+            "received": result["received"],
+            "next_offset": result["next_offset"],
+            "total": result["total"],
+        }), 202
 
-    logging.info(f"文件已保存: {save_path}")
+    logging.info(f"文件已保存: {save_path}（sha256={result['sha256']}）")
 
     # 生成文件的下载链接
     download_url = url_for('download_file', filename=filename, _external=True)
@@ -2061,6 +2108,96 @@ def upload_file_to_download():
         "path": save_path,
         "download_url": download_url
     }), 200
+
+@app.route('/history', methods=['GET'])
+def get_history():
+    """同步历史 / 时间线查询（需鉴权）。"""
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    payload = sync_history.query(
+        search=request.args.get("q", ""),
+        kind=request.args.get("type", ""),
+        limit=request.args.get("limit", 100),
+        offset=request.args.get("offset", 0),
+    )
+    return jsonify({"status": "ok", **payload}), 200
+
+
+@app.route('/history/clear', methods=['POST'])
+def clear_history():
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    sync_history.clear()
+    return jsonify({"status": "ok"}), 200
+
+
+@app.route('/diagnostics', methods=['GET'])
+def diagnostics():
+    """连接诊断：一次返回服务端基础信息与配置体检结果（需鉴权）。"""
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    from common.updater import APP_VERSION
+
+    latest = tracker.get_global_latest()
+    addresses = sorted(
+        str(addr) for addr in _local_addresses() if not addr.is_loopback
+    )
+    try:
+        load_blacklist()
+        blacklisted_count = len(blacklist)
+    except Exception:  # noqa: BLE001
+        blacklisted_count = 0
+    latest_dir = BASE_DIR / "latest"
+    latest_dir_ok = latest_dir.exists() and os.access(latest_dir, os.W_OK)
+    save_path_ok = bool(SAVE_PATH) and os.path.isdir(SAVE_PATH)
+    port, port_ok = normalize_file_port(app.config.get("port") or PORT)
+    checks = [
+        {
+            "id": "key",
+            "title": "共享密钥",
+            "ok": bool(KEY),
+            "detail": "服务端已配置共享密钥" if KEY else "服务端未配置共享密钥",
+        },
+        {
+            "id": "latest_dir",
+            "title": "数据目录可写",
+            "ok": latest_dir_ok,
+            "detail": str(latest_dir),
+        },
+        {
+            "id": "port",
+            "title": "服务端口",
+            "ok": port_ok,
+            "detail": f"{port}" if port_ok else str(app.config.get("port") or PORT),
+        },
+        {
+            "id": "save_path",
+            "title": "下载目录",
+            "ok": save_path_ok,
+            "detail": str(SAVE_PATH or ""),
+        },
+    ]
+    return jsonify({
+        "status": "ok",
+        "server": {
+            "version": APP_VERSION,
+            "local_name": LOCAL_NAME,
+            "port": app.config.get("port") or PORT,
+            "addresses": addresses,
+            "uptime_seconds": round(time.time() - SERVER_STARTED_AT, 1),
+        },
+        "latest_text": {
+            "id": latest.get("id"),
+            "source": latest.get("source"),
+            "timestamp": latest.get("timestamp"),
+            "length": len(str(latest.get("content") or "")),
+        } if latest else None,
+        "clients_total": len(clients),
+        "clients_blacklisted": blacklisted_count,
+        "history_count": sync_history.count(),
+        "checks": checks,
+    }), 200
+
 
 @app.route('/status', methods=['GET'])
 def status():

@@ -113,7 +113,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val loadedConfig = AppConfig.load(this)
+        var loadedConfig = AppConfig.load(this)
+        parsePairLink(intent?.data)?.let { link ->
+            loadedConfig = loadedConfig.copy(serverUrl = link.serverUrl, secret = link.secret)
+            AppConfig.save(this, loadedConfig)
+            AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
+        }
         configState = loadedConfig
         selectedTreeUri = loadedConfig.downloadTreeUri
         refreshState()
@@ -778,4 +783,14 @@ private fun FolderSummary(
             Text("选择下载文件夹")
         }
     }
+}
+private data class PairLink(val serverUrl: String, val secret: String)
+
+private fun parsePairLink(uri: Uri?): PairLink? {
+    if (uri == null || uri.scheme != "syncclipboard" || uri.host != "pair") return null
+    val host = uri.getQueryParameter("host")?.trim().orEmpty()
+    val port = uri.getQueryParameter("port")?.trim()?.toIntOrNull() ?: 8000
+    val key = uri.getQueryParameter("key")?.trim().orEmpty()
+    if (host.isEmpty() || key.isEmpty() || port !in 1..65535) return null
+    return PairLink("http://$host:$port", key)
 }

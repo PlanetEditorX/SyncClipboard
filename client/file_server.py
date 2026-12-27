@@ -16,6 +16,7 @@ from common.utils import (
     request_key_matches,
 )
 from common.notification import show_notification_with_click
+from common.transfer_integrity import parse_content_range, write_resumable
 from client.folder_manifest import (
     MANIFEST_MAX_ENTRIES,
     build_manifest,
@@ -366,10 +367,24 @@ class FileServer:
             save_file_path = normalize_local_path(
                 os.path.join(self.save_path, filename)
             )
-            with open(save_file_path, 'wb') as f:
-                f.write(file_data)
+            result = write_resumable(
+                save_file_path,
+                file_data,
+                parse_content_range(request.headers.get("Content-Range")),
+                request.headers.get("X-Content-SHA256"),
+            )
+            if not result["ok"]:
+                return jsonify({"status": "error", "message": result["message"]}), 400
+            if result["status"] == "partial":
+                return jsonify({
+                    "status": "partial",
+                    "message": "分块已接收，请继续上传",
+                    "received": result["received"],
+                    "next_offset": result["next_offset"],
+                    "total": result["total"],
+                }), 202
 
-            logging.info(f"手机上传文件已保存: {save_file_path}")
+            logging.info(f"手机上传文件已保存: {save_file_path}（sha256={result['sha256']}）")
             source = unquote(request.headers.get("source", ""))
             msg = f"来源：{source}\n文件：{filename}\n保存：{save_file_path}"
             # 点击通知直接在资源管理器里选中刚收到的文件，省得自己去找
@@ -378,7 +393,12 @@ class FileServer:
                 msg + "\n点击打开所在文件夹",
                 lambda p=save_file_path: reveal_in_explorer(p),
             )
-            return jsonify({"status": "ok", "message": "文件上传成功","path": save_file_path}), 200
+            return jsonify({
+                "status": "ok",
+                "message": "文件上传成功",
+                "path": save_file_path,
+                "sha256": result["sha256"],
+            }), 200
 
         @self.app.route("/clear/file_latest", methods=["GET"])
         def clear_file_latest():
