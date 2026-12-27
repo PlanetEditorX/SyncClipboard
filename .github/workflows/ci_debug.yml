@@ -24,10 +24,18 @@ jobs:
       - name: Run tests
         shell: pwsh
         run: |
-          python -m unittest discover -s tests -v *> test-output.txt
-          $code = $LASTEXITCODE
-          Get-Content test-output.txt -Tail 160 | ForEach-Object {
-            $line = $_ -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
-            Write-Host "::error::$line"
+          $failed = $false
+          for ($i = 1; $i -le 3; $i++) {
+            Write-Host "=== test run $i ==="
+            python -m unittest discover -s tests -v *> test-output.txt
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $failed = $true
+              Get-Content test-output.txt -Tail 200 | ForEach-Object {
+                $line = $_ -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
+                Write-Host "::error::$line"
+              }
+              break
+            }
           }
-          if ($code -ne 0) { exit $code }
+          if ($failed) { exit 1 }
