@@ -144,11 +144,58 @@ def copy_runtime_assets():
 # PyInstaller 的 PySide6 hook 会把整个 Qt 运行时搬进来，其中这些对纯
 # QWidget（raster 渲染）应用毫无用处。删掉能省约 28MB。
 PRUNABLE_PATHS = (
-    "PySide6/opengl32sw.dll",  # 软件 OpenGL 渲染器，Widgets 不依赖
+    "PySide6/opengl32sw.dll",  # 软件 OpenGL 渲染器，Widgets/QML 都不依赖
     "PySide6/translations",  # Qt 自带翻译，项目未加载 QTranslator
     "PySide6/plugins/tls",  # Qt 的 TLS 后端，网络请求走 requests
     "PySide6/plugins/networkinformation",
     "PySide6/plugins/generic",
+    "PySide6/plugins/qmltooling",
+    "PySide6/plugins/designer",
+    "PySide6/plugins/sqldrivers",
+    # QML 只用 QtQuick 与 QtQuick.Window，其余模块（Controls / VirtualKeyboard /
+    # Dialogs / Labs / QtTest 等）不参与加载，可整体删掉减体积
+    "PySide6/qml/Qt",
+    "PySide6/qml/QtTest",
+    "PySide6/qml/QtNetwork",
+    "PySide6/qml/QtQuick/VirtualKeyboard",
+    "PySide6/qml/QtQuick/Controls",
+    "PySide6/qml/QtQuick/Dialogs",
+    "PySide6/qml/QtQuick/Templates",
+    "PySide6/qml/QtQuick/Shapes",
+    "PySide6/qml/QtQuick/Timeline",
+    "PySide6/qml/QtQuick/Scene2D",
+    "PySide6/qml/QtQuick/Particles",
+    "PySide6/qml/QtQuick/Layouts",
+    "PySide6/qml/QtQuick/NativeStyle",
+    "PySide6/qml/QtQuick/Pdf",
+    "PySide6/qml/QtQuick/Effects",
+    "PySide6/qml/QtQuick/Scene3D",
+    "PySide6/qml/QtQuick/LocalStorage",
+    "PySide6/qml/QtQuick/VectorImage",
+)
+
+# 不导入 QtWidgets Designer / QuickControls2 样式，这些 DLL 由 PySide6 hook 一并收进来
+PRUNABLE_GLOBS = (
+    "PySide6/Qt6Designer*.dll",
+    "PySide6/Qt6UiTools*.dll",
+    "PySide6/Qt6LabsStyleKit*.dll",
+    "PySide6/Qt6QuickControls2*.dll",
+    "PySide6/Qt6QuickDialogs2*.dll",
+    "PySide6/Qt6QuickParticles*.dll",
+    "PySide6/Qt6QuickShapes*.dll",
+    "PySide6/Qt6QuickEffects*.dll",
+    "PySide6/Qt6QuickVectorImageGenerator*.dll",
+    "PySide6/Qt6QuickNativeStyle*.dll",
+    "PySide6/Qt6Help*.dll",
+    "PySide6/Qt6Test*.dll",
+    "PySide6/Qt6Lottie*.dll",
+    # qrcode 只用 PIL 的 Image + PNG 保存；这些编解码扩展（avif/freetype/webp 等）
+    # 合计约 10MB，不参与生成二维码，可删掉
+    "PIL/_avif*",
+    "PIL/_imagingft*",
+    "PIL/_webp*",
+    "PIL/_imagingcms*",
+    "PIL/_imagingtk*",
 )
 
 
@@ -164,8 +211,11 @@ def prune_qt_payload(app_dir=None):
         return 0
 
     removed = 0
-    for relative in PRUNABLE_PATHS:
-        target = internal / relative
+    targets = [internal / relative for relative in PRUNABLE_PATHS]
+    for pattern in PRUNABLE_GLOBS:
+        targets.extend(sorted(internal.glob(pattern)))
+    for target in targets:
+        relative = target.relative_to(internal).as_posix()
         try:
             if target.is_dir():
                 size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
