@@ -89,7 +89,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 34; height: 34; radius: 10
                                 color: modelData.kind === "folder" ? theme.tealSoft : theme.accentSoft
-                                Text { anchors.centerIn: parent; text: modelData.kind === "folder" ? "▧" : "▤"; color: modelData.kind === "folder" ? theme.teal : theme.accentStrong; font.pixelSize: 14; font.family: theme.fontFamily }
+                                Icon { anchors.centerIn: parent; name: modelData.kind === "folder" ? "folder" : "file"; size: 16; color: modelData.kind === "folder" ? theme.teal : theme.accentStrong }
                             }
                             Column {
                                 x: 54; y: 10

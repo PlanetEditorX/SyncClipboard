@@ -47,17 +47,16 @@ Item {
                     color: theme.card
                     border.width: 1
                     border.color: theme.border
-                    Text {
+                    Icon {
                         x: 12
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "⌕"
+                        name: "search"
+                        size: 16
                         color: theme.faint
-                        font.pixelSize: 15
-                        font.family: theme.fontFamily
                     }
                     TextInput {
                         id: searchInput
-                        x: 32
+                        x: 34
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - 48
                         color: theme.text
@@ -194,12 +193,11 @@ Item {
                                 height: 32
                                 radius: 10
                                 color: modelData.type === "file" ? theme.tealSoft : theme.accentSoft
-                                Text {
+                                Icon {
                                     anchors.centerIn: parent
-                                    text: modelData.type === "file" ? "▧" : "▤"
+                                    name: modelData.type === "file" ? "file" : "logs"
+                                    size: 15
                                     color: modelData.type === "file" ? theme.teal : theme.accentStrong
-                                    font.pixelSize: 13
-                                    font.family: theme.fontFamily
                                 }
                             }
                             Column {

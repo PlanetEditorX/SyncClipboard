@@ -23,7 +23,7 @@ Rectangle {
     component SideNav: Rectangle {
         id: navItem
         property string label: ""
-        property string glyph: ""
+        property string icon: "overview"
         property string pageKey: ""
         property bool active: false
         property string badge: ""
@@ -34,13 +34,12 @@ Rectangle {
         border.width: active ? 1 : 0
         border.color: theme.accentSoftBorder
         Behavior on color { ColorAnimation { duration: 130 } }
-        Text {
+        Icon {
             x: 13
             anchors.verticalCenter: parent.verticalCenter
-            text: navItem.glyph
+            name: navItem.icon
+            size: 18
             color: navItem.active ? theme.accentStrong : theme.muted
-            font.pixelSize: 15
-            font.family: theme.fontFamily
         }
         Text {
             x: 38
@@ -81,19 +80,18 @@ Rectangle {
     component ToolItem: Rectangle {
         id: toolItem
         property string label: ""
-        property string glyph: ""
+        property string icon: "doctor"
         property string action: ""
         width: sidebar.width - 28
         height: 38
         radius: 11
         color: toolMouse.hovered ? theme.cardAlt : "transparent"
-        Text {
+        Icon {
             x: 13
             anchors.verticalCenter: parent.verticalCenter
-            text: toolItem.glyph
+            name: toolItem.icon
+            size: 17
             color: theme.muted
-            font.pixelSize: 14
-            font.family: theme.fontFamily
         }
         Text {
             x: 38
@@ -136,13 +134,11 @@ Rectangle {
                     GradientStop { position: 0.0; color: "#3b82f6" }
                     GradientStop { position: 1.0; color: "#0ea5a4" }
                 }
-                Text {
+                Icon {
                     anchors.centerIn: parent
-                    text: "SC"
+                    name: "clipboard"
+                    size: 21
                     color: "#ffffff"
-                    font.pixelSize: 14
-                    font.weight: Font.Bold
-                    font.family: theme.fontFamily
                 }
             }
             Column {
@@ -174,16 +170,16 @@ Rectangle {
             height: 24
             verticalAlignment: Text.AlignBottom
         }
-        SideNav { label: "总览"; glyph: "◎"; pageKey: "overview"; active: sidebar.activePage === "overview" }
-        SideNav { label: "同步设置"; glyph: "⇄"; pageKey: "sync"; active: sidebar.activePage === "sync" }
+        SideNav { label: "总览"; icon: "overview"; pageKey: "overview"; active: sidebar.activePage === "overview" }
+        SideNav { label: "同步设置"; icon: "sync"; pageKey: "sync"; active: sidebar.activePage === "sync" }
         SideNav {
-            label: "设备"; glyph: "▣"; pageKey: "devices"
+            label: "设备"; icon: "devices"; pageKey: "devices"
             active: sidebar.activePage === "devices"
             badge: sidebar.backend && sidebar.backend.devices.length > 0 ? String(sidebar.backend.devices.length) : ""
         }
-        SideNav { label: "时间线"; glyph: "◷"; pageKey: "timeline"; active: sidebar.activePage === "timeline" }
-        SideNav { label: "运行日志"; glyph: "▤"; pageKey: "logs"; active: sidebar.activePage === "logs" }
-        SideNav { label: "设置"; glyph: "⚙"; pageKey: "settings"; active: sidebar.activePage === "settings" }
+        SideNav { label: "时间线"; icon: "timeline"; pageKey: "timeline"; active: sidebar.activePage === "timeline" }
+        SideNav { label: "运行日志"; icon: "logs"; pageKey: "logs"; active: sidebar.activePage === "logs" }
+        SideNav { label: "设置"; icon: "settings"; pageKey: "settings"; active: sidebar.activePage === "settings" }
         Item { width: 1; height: 6 }
         Text {
             x: 12
@@ -195,9 +191,9 @@ Rectangle {
             height: 24
             verticalAlignment: Text.AlignBottom
         }
-        ToolItem { label: "连接诊断"; glyph: "◔"; action: "doctor" }
-        ToolItem { label: "扫码配对"; glyph: "▦"; action: "pairing" }
-        ToolItem { label: "下载记录"; glyph: "⇩"; action: "downloads" }
+        ToolItem { label: "连接诊断"; icon: "doctor"; action: "doctor" }
+        ToolItem { label: "扫码配对"; icon: "pairing"; action: "pairing" }
+        ToolItem { label: "下载记录"; icon: "downloads"; action: "downloads" }
     }
 
     Column {

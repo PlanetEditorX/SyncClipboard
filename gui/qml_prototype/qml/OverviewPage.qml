@@ -199,7 +199,7 @@ Item {
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: 10; width: 30; height: 30; radius: 10
                             color: theme.accentSoft
-                            Text { anchors.centerIn: parent; text: "▣"; color: theme.accentStrong; font.pixelSize: 15; font.family: theme.fontFamily }
+                            Icon { anchors.centerIn: parent; name: "monitor"; size: 17; color: theme.accentStrong }
                         }
                         Text { anchors.horizontalCenter: parent.horizontalCenter; y: 46; text: backend ? backend.localName : "DESKTOP-PC"; color: theme.text; font.pixelSize: 11; font.weight: Font.DemiBold; font.family: theme.fontFamily }
                     }
@@ -220,7 +220,7 @@ Item {
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: 8; width: 30; height: 30; radius: 10
                             color: theme.tealSoft
-                            Text { anchors.centerIn: parent; text: "▯"; color: theme.teal; font.pixelSize: 15; font.family: theme.fontFamily }
+                            Icon { anchors.centerIn: parent; name: "phone"; size: 16; color: theme.teal }
                         }
                         Text { anchors.horizontalCenter: parent.horizontalCenter; y: 42; text: "手机"; color: theme.text; font.pixelSize: 11; font.weight: Font.DemiBold; font.family: theme.fontFamily }
                     }
@@ -251,7 +251,7 @@ Item {
                         x: 18; anchors.verticalCenter: parent.verticalCenter
                         width: 42; height: 42; radius: 13
                         color: theme.accentSoft
-                        Text { anchors.centerIn: parent; text: "▤"; color: theme.accentStrong; font.pixelSize: 18; font.family: theme.fontFamily }
+                        Icon { anchors.centerIn: parent; name: "server"; size: 21; color: theme.accentStrong }
                     }
                     Column {
                         x: 74; anchors.verticalCenter: parent.verticalCenter
@@ -294,7 +294,7 @@ Item {
                         x: 18; anchors.verticalCenter: parent.verticalCenter
                         width: 42; height: 42; radius: 13
                         color: theme.tealSoft
-                        Text { anchors.centerIn: parent; text: "⇄"; color: theme.teal; font.pixelSize: 18; font.family: theme.fontFamily }
+                        Icon { anchors.centerIn: parent; name: "sync"; size: 20; color: theme.teal }
                     }
                     Column {
                         x: 74; anchors.verticalCenter: parent.verticalCenter
@@ -364,12 +364,11 @@ Item {
                                     x: 8; anchors.verticalCenter: parent.verticalCenter
                                     width: 30; height: 30; radius: 10
                                     color: modelData.type === "file" ? theme.tealSoft : theme.accentSoft
-                                    Text {
+                                    Icon {
                                         anchors.centerIn: parent
-                                        text: modelData.type === "file" ? "▧" : "▤"
+                                        name: modelData.type === "file" ? "file" : "logs"
+                                        size: 15
                                         color: modelData.type === "file" ? theme.teal : theme.accentStrong
-                                        font.pixelSize: 13
-                                        font.family: theme.fontFamily
                                     }
                                 }
                                 Column {
@@ -510,9 +509,9 @@ Item {
                         spacing: 8
                         Repeater {
                             model: [
-                                { label: "连接诊断", glyph: "◔", action: "doctor" },
-                                { label: "时间线", glyph: "◷", action: "timeline" },
-                                { label: "扫码配对", glyph: "▦", action: "pairing" }
+                                { label: "连接诊断", icon: "doctor", action: "doctor" },
+                                { label: "时间线", icon: "timeline", action: "timeline" },
+                                { label: "扫码配对", icon: "pairing", action: "pairing" }
                             ]
                             Rectangle {
                                 width: (parent.width - 16) / 3
@@ -521,7 +520,7 @@ Item {
                                 color: qMouse.hovered ? theme.accentSoft : theme.cardAlt
                                 border.width: 1
                                 border.color: qMouse.hovered ? theme.accentSoftBorder : theme.border
-                                Text { anchors.horizontalCenter: parent.horizontalCenter; y: 7; text: modelData.glyph; color: theme.accent; font.pixelSize: 15; font.family: theme.fontFamily }
+                                Icon { anchors.horizontalCenter: parent.horizontalCenter; y: 7; name: modelData.icon; size: 16; color: theme.accent }
                                 Text { anchors.horizontalCenter: parent.horizontalCenter; y: 27; text: modelData.label; color: theme.muted; font.pixelSize: 11; font.weight: Font.DemiBold; font.family: theme.fontFamily }
                                 MouseArea {
                                     id: qMouse
@@ -584,14 +583,19 @@ Item {
                         x: 20; y: 52
                         width: parent.width - 40
                         height: 20
-                        Text {
+                        Row {
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "▧ 设计稿-v2-final.pdf"
-                            color: theme.text
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            font.family: theme.fontFamily
+                            spacing: 6
+                            Icon { name: "file"; size: 14; color: theme.accentStrong; anchors.verticalCenter: parent.verticalCenter }
+                            Text {
+                                text: "设计稿-v2-final.pdf"
+                                color: theme.text
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                font.family: theme.fontFamily
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                         }
                         Text {
                             anchors.right: parent.right

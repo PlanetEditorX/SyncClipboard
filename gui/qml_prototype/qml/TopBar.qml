@@ -46,16 +46,15 @@ Rectangle {
             color: theme.card
             border.width: 1
             border.color: theme.border
-            Text {
+            Icon {
                 x: 12
                 anchors.verticalCenter: parent.verticalCenter
-                text: "⌕"
+                name: "search"
+                size: 16
                 color: theme.faint
-                font.pixelSize: 16
-                font.family: theme.fontFamily
             }
             Text {
-                x: 32
+                x: 34
                 anchors.verticalCenter: parent.verticalCenter
                 text: "搜索历史、设备或操作"
                 color: theme.faint
@@ -118,13 +117,18 @@ Rectangle {
                 GradientStop { position: 0.0; color: "#3b82f6" }
                 GradientStop { position: 1.0; color: "#2f6fe8" }
             }
-            Text {
+            Row {
                 anchors.centerIn: parent
-                text: "▦ 扫码配对"
-                color: "#ffffff"
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-                font.family: theme.fontFamily
+                spacing: 6
+                Icon { name: "pairing"; size: 16; color: "#ffffff"; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    text: "扫码配对"
+                    color: "#ffffff"
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    font.family: theme.fontFamily
+                    anchors.verticalCenter: parent.verticalCenter
+                }
             }
             MouseArea {
                 anchors.fill: parent

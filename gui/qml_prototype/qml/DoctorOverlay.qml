@@ -98,7 +98,7 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: 24; height: 24; radius: 12
                                 color: modelData.ok ? theme.successSoft : theme.orangeSoft
-                                Text { anchors.centerIn: parent; text: modelData.ok ? "✓" : "!"; color: modelData.ok ? theme.success : theme.orange; font.pixelSize: 12; font.weight: Font.Bold; font.family: theme.fontFamily }
+                                Icon { anchors.centerIn: parent; name: modelData.ok ? "check" : "alert"; size: 14; color: modelData.ok ? theme.success : theme.orange }
                             }
                             Column {
                                 x: 44
