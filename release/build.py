@@ -174,6 +174,14 @@ PRUNABLE_PATHS = (
     "PySide6/qml/QtQuick/Scene3D",
     "PySide6/qml/QtQuick/LocalStorage",
     "PySide6/qml/QtQuick/VectorImage",
+    # Qt Quick 渲染只依赖 C++ 的 Qt6OpenGL.dll，Python 绑定未使用
+    "PySide6/QtOpenGL.pyd",
+    # 界面只用 PNG 图标（QtGui 内置 PNG 支持），位图/矢量插件与 Labs 项未使用
+    "PySide6/plugins/imageformats",
+    "PySide6/plugins/iconengines",
+    "PySide6/Qt6Svg.dll",
+    "PySide6/Qt6LabsPlatform.dll",
+    "PySide6/Qt6QuickTemplates2.dll",
 )
 
 # 不导入 QtWidgets Designer / QuickControls2 样式，这些 DLL 由 PySide6 hook 一并收进来
