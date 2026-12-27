@@ -55,7 +55,7 @@ def build_command():
 
     PySide6 有官方 hook，Qt 的 DLL 与平台插件会自动收集；界面已切换为
     Qt Quick/QML，需要保留 QtQml/QtQuick 与 qrcode，并把 QML 文件
-    打进包内（gui/qml_prototype/qml）。二维码改用 QImage/QPainter 绘制，
+    打进包内（gui/qml_prototype/qml）。二维码用内置 PNG 编码写入，
     Pillow 仅测试使用，打包时整体排除（省约 12MB）。
     """
     return [

@@ -179,7 +179,7 @@ class TestModernUiCompatibility(unittest.TestCase):
         self.assertIn("--exclude-module=customtkinter", command)
         self.assertTrue(any("QtQml" in value for value in command))
         self.assertTrue(any("qrcode" in value for value in command))
-        # 二维码改用 QImage/QPainter 绘制，Pillow 仅测试用，打包时排除
+        # 二维码改用内置 PNG 编码写入，Pillow 仅测试用，打包时排除
         self.assertIn("--exclude-module=PIL", command)
 
     def test_build_embeds_dpi_aware_manifest(self):
