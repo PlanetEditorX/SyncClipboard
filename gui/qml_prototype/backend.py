@@ -123,6 +123,13 @@ def _format_size(size):
     return f"{value:.1f} TB"
 
 
+def _num_text(value):
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _normalize_history(entry):
     kind = str(entry.get("type") or "text")
     content = str(entry.get("content") or "")
@@ -257,6 +264,13 @@ class Backend(QObject):
         self._save_path = ""
         self._text_mode = "both"
         self._file_mode = "both"
+        self._folder_enabled = True
+        self._folder_zip_gb = "10"
+        self._folder_file_count = "3000"
+        self._folder_confirm_timeout = "15"
+        self._file_ttl_minutes = "30"
+        self._share_download_limit = "1"
+        self._notify_remote_push = True
         self._sync_dirty = False
         self._appearance_mode = "System"
         self._dark = system_prefers_dark()
@@ -295,6 +309,13 @@ class Backend(QObject):
             self._save_path = "D:/Downloads"
             self._text_mode = "both"
             self._file_mode = "both"
+            self._folder_enabled = True
+            self._folder_zip_gb = "10"
+            self._folder_file_count = "3000"
+            self._folder_confirm_timeout = "15"
+            self._file_ttl_minutes = "30"
+            self._share_download_limit = "1"
+            self._notify_remote_push = True
             self._manager = None
         self._load_outbox_count()
         self._prepare_pairing()
@@ -331,6 +352,15 @@ class Backend(QObject):
         self._save_path = str(getattr(manager, "save_path", "") or "")
         self._text_mode = str(getattr(manager, "text_sync_mode", "both") or "both")
         self._file_mode = str(getattr(manager, "file_sync_mode", "both") or "both")
+        self._folder_enabled = bool(getattr(manager, "folder_sync_enabled", True))
+        self._folder_zip_gb = _num_text(getattr(manager, "folder_zip_confirm_gb", 10))
+        self._folder_file_count = _num_text(getattr(manager, "folder_file_count_confirm", 3000))
+        self._folder_confirm_timeout = _num_text(
+            getattr(manager, "folder_confirm_timeout_seconds", 15)
+        )
+        self._file_ttl_minutes = _num_text(getattr(manager, "file_share_ttl_minutes", 30))
+        self._share_download_limit = _num_text(getattr(manager, "share_download_limit", 1))
+        self._notify_remote_push = bool(getattr(manager, "notify_remote_push", True))
         self._appearance_mode = str(getattr(manager, "appearance_mode", "System") or "System")
         if self._appearance_mode == "Dark":
             self._dark = True
@@ -739,25 +769,40 @@ class Backend(QObject):
         self.changed.emit()
 
     def _persist_settings(self, host, port, name, file_port, key, save_path,
-                          text_mode, file_mode):
+                          text_mode, file_mode, sync_overrides=None):
         if self.demo or self._manager is None:
             self.toast.emit("演示模式：未写入配置")
             return False
         manager = self._manager
+        sync_overrides = sync_overrides or {}
         try:
             values = validate_client_settings(
                 host, port, name, file_port, key, save_path,
                 text_sync_mode=text_mode,
                 file_sync_mode=file_mode,
-                folder_sync_enabled=getattr(manager, "folder_sync_enabled", True),
-                folder_zip_confirm_gb=getattr(manager, "folder_zip_confirm_gb", 10),
-                folder_file_count_confirm=getattr(manager, "folder_file_count_confirm", 3000),
-                file_share_ttl_minutes=getattr(manager, "file_share_ttl_minutes", 30),
-                share_download_limit=getattr(manager, "share_download_limit", 1),
-                folder_confirm_timeout_seconds=getattr(
-                    manager, "folder_confirm_timeout_seconds", 15
+                folder_sync_enabled=sync_overrides.get(
+                    "folder_sync_enabled", getattr(manager, "folder_sync_enabled", True)
                 ),
-                notify_remote_push=getattr(manager, "notify_remote_push", True),
+                folder_zip_confirm_gb=sync_overrides.get(
+                    "folder_zip_confirm_gb", getattr(manager, "folder_zip_confirm_gb", 10)
+                ),
+                folder_file_count_confirm=sync_overrides.get(
+                    "folder_file_count_confirm",
+                    getattr(manager, "folder_file_count_confirm", 3000),
+                ),
+                file_share_ttl_minutes=sync_overrides.get(
+                    "file_share_ttl_minutes", getattr(manager, "file_share_ttl_minutes", 30)
+                ),
+                share_download_limit=sync_overrides.get(
+                    "share_download_limit", getattr(manager, "share_download_limit", 1)
+                ),
+                folder_confirm_timeout_seconds=sync_overrides.get(
+                    "folder_confirm_timeout_seconds",
+                    getattr(manager, "folder_confirm_timeout_seconds", 15),
+                ),
+                notify_remote_push=sync_overrides.get(
+                    "notify_remote_push", getattr(manager, "notify_remote_push", True)
+                ),
                 update_source=getattr(manager, "update_source", "direct"),
                 update_mirror_prefix=getattr(manager, "update_mirror_prefix", ""),
                 update_proxy=getattr(manager, "update_proxy", ""),
@@ -785,6 +830,13 @@ class Backend(QObject):
         self._save_path = values["save_path"]
         self._text_mode = values["text_sync_mode"]
         self._file_mode = values["file_sync_mode"]
+        self._folder_enabled = values["folder_sync_enabled"]
+        self._folder_zip_gb = _num_text(values["folder_zip_confirm_gb"])
+        self._folder_file_count = _num_text(values["folder_file_count_confirm"])
+        self._folder_confirm_timeout = _num_text(values["folder_confirm_timeout_seconds"])
+        self._file_ttl_minutes = _num_text(values["file_share_ttl_minutes"])
+        self._share_download_limit = _num_text(values["share_download_limit"])
+        self._notify_remote_push = values["notify_remote_push"]
         self._sync_dirty = False
         self._prepare_pairing()
         self.changed.emit()
@@ -799,12 +851,23 @@ class Backend(QObject):
             host, port, name, file_port, key, save_path, text_mode, file_mode
         )
 
-    @Slot(result=bool)
-    def save_sync_settings(self):
+    @Slot(str, str, bool, str, str, str, str, str, bool, result=bool)
+    def save_sync_settings(self, text_mode, file_mode, folder_enabled,
+                           folder_gb, folder_count, confirm_timeout,
+                           ttl_minutes, download_limit, notify_push):
+        overrides = {
+            "folder_sync_enabled": bool(folder_enabled),
+            "folder_zip_confirm_gb": folder_gb,
+            "folder_file_count_confirm": folder_count,
+            "folder_confirm_timeout_seconds": confirm_timeout,
+            "file_share_ttl_minutes": ttl_minutes,
+            "share_download_limit": download_limit,
+            "notify_remote_push": bool(notify_push),
+        }
         return self._persist_settings(
             self._server_host, str(self._server_port), self._local_name,
             str(self._file_server_port), self._key, self._save_path,
-            self._text_mode, self._file_mode,
+            text_mode, file_mode, overrides,
         )
 
     # ------------------------------------------------------------------ properties
@@ -831,6 +894,15 @@ class Backend(QObject):
     syncDirty = Property(bool, lambda self: self._sync_dirty, notify=changed)
     textMode = Property(str, lambda self: self._text_mode, notify=changed)
     fileMode = Property(str, lambda self: self._file_mode, notify=changed)
+    folderSyncEnabled = Property(bool, lambda self: self._folder_enabled, notify=changed)
+    folderZipConfirmGb = Property(str, lambda self: self._folder_zip_gb, notify=changed)
+    folderFileCountConfirm = Property(str, lambda self: self._folder_file_count, notify=changed)
+    folderConfirmTimeoutSeconds = Property(
+        str, lambda self: self._folder_confirm_timeout, notify=changed
+    )
+    fileShareTtlMinutes = Property(str, lambda self: self._file_ttl_minutes, notify=changed)
+    shareDownloadLimit = Property(str, lambda self: self._share_download_limit, notify=changed)
+    notifyRemotePush = Property(bool, lambda self: self._notify_remote_push, notify=changed)
     serverVersion = Property(str, lambda self: self._server_version, notify=changed)
     addressesText = Property(str, lambda self: self._addresses_text, notify=changed)
     latestSummary = Property(str, lambda self: self._latest_summary, notify=changed)

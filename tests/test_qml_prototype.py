@@ -54,7 +54,11 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertEqual(backend.fileMode, "send")
         self.assertTrue(backend.syncDirty)
         self.assertEqual(len(toasts), 2)
-        self.assertFalse(backend.save_sync_settings())
+        self.assertFalse(
+            backend.save_sync_settings(
+                "receive", "send", True, "10", "3000", "15", "30", "1", True
+            )
+        )
 
     def test_save_connection_and_sync_mode_persist_to_config(self):
         import json
@@ -124,6 +128,34 @@ class TestQmlPrototype(unittest.TestCase):
                 )
                 self.assertEqual(
                     json.loads(client_file.read_text(encoding="utf-8"))["server_port"], 8100
+                )
+
+                self.assertTrue(
+                    backend.save_sync_settings(
+                        "both", "both", False, "2.5", "1500",
+                        "20", "45", "3", False,
+                    )
+                )
+                saved_sync = json.loads(client_file.read_text(encoding="utf-8"))
+                self.assertFalse(saved_sync["folder_sync_enabled"])
+                self.assertEqual(saved_sync["folder_zip_confirm_gb"], 2.5)
+                self.assertEqual(saved_sync["folder_file_count_confirm"], 1500)
+                self.assertEqual(saved_sync["folder_confirm_timeout_seconds"], 20)
+                self.assertEqual(saved_sync["file_share_ttl_minutes"], 45)
+                self.assertEqual(saved_sync["share_download_limit"], 3)
+                self.assertFalse(saved_sync["notify_remote_push"])
+                saved_server = json.loads(server_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved_server["file_share_ttl_minutes"], 45)
+                self.assertFalse(backend.folderSyncEnabled)
+                self.assertEqual(backend.folderZipConfirmGb, "2.5")
+                self.assertEqual(backend.fileShareTtlMinutes, "45")
+                self.assertFalse(backend.notifyRemotePush)
+
+                self.assertFalse(
+                    backend.save_sync_settings(
+                        "both", "both", True, "99999999", "3000",
+                        "15", "30", "1", True,
+                    )
                 )
 
     def test_qml_main_loads_all_pages(self):
