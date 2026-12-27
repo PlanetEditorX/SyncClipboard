@@ -21,6 +21,7 @@ Window {
         if (activePage === "devices") return "设备"
         if (activePage === "timeline") return "时间线"
         if (activePage === "logs") return "运行日志"
+        if (activePage === "downloads") return "下载记录"
         if (activePage === "settings") return "设置"
         return "总览"
     }
@@ -94,6 +95,12 @@ Window {
                     theme: theme
                     backend: root.appBackend
                     visible: root.activePage === "logs"
+                }
+                DownloadsPage {
+                    anchors.fill: parent
+                    theme: theme
+                    backend: root.appBackend
+                    visible: root.activePage === "downloads"
                 }
                 SettingsPage {
                     anchors.fill: parent

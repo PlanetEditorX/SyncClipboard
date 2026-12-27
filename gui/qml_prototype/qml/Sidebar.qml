@@ -110,7 +110,8 @@ Rectangle {
             cursorShape: Qt.PointingHandCursor
             onClicked: {
                 if (toolItem.action === "doctor") sidebar.openDoctor()
-                else sidebar.openPairing()
+                else if (toolItem.action === "pairing") sidebar.openPairing()
+                else sidebar.navigate(toolItem.action)
             }
         }
     }
@@ -196,6 +197,7 @@ Rectangle {
         }
         ToolItem { label: "连接诊断"; glyph: "◔"; action: "doctor" }
         ToolItem { label: "扫码配对"; glyph: "▦"; action: "pairing" }
+        ToolItem { label: "下载记录"; glyph: "⇩"; action: "downloads" }
     }
 
     Column {

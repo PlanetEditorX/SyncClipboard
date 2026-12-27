@@ -32,6 +32,9 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertIn("syncclipboard://pair?", backend.pairLink)
         self.assertIn("key=demo-key", backend.pairLink)
         self.assertTrue(backend.qrSource.startswith("file:///"))
+        self.assertEqual(len(backend.downloadSessions), 2)
+        self.assertEqual(len(backend.downloadEvents), 3)
+        self.assertIn("传输中", backend.downloadSummary)
 
     def test_preview_modes_update_without_touching_config(self):
         from gui.qml_prototype.backend import Backend
@@ -129,7 +132,7 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertTrue(engine.rootObjects(), "Main.qml 加载失败")
         window = engine.rootObjects()[0]
         window.setProperty("visible", False)
-        for page in ("overview", "sync", "devices", "timeline", "logs", "settings"):
+        for page in ("overview", "sync", "devices", "timeline", "logs", "downloads", "settings"):
             window.setProperty("activePage", page)
             self.assertEqual(window.property("activePage"), page)
         self.app.processEvents()

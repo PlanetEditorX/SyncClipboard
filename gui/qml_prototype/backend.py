@@ -66,6 +66,25 @@ DEMO_DEVICES = [
      "port": 8899, "online": None, "is_server": False},
 ]
 
+DEMO_DOWNLOAD_SESSIONS = [
+    {"name": "设计稿-v2-final.pdf", "kind": "file", "client": "熊熊的 iPhone@192.168.1.31",
+     "sent": 9330680, "total": 13002342, "percent": 72, "state": "active",
+     "parts": 1, "files": 1},
+    {"name": "素材文件夹", "kind": "folder", "client": "NOTEBOOK@192.168.1.27",
+     "sent": 195035136, "total": 195035136, "percent": 100, "state": "completed",
+     "parts": 24, "files": 24},
+]
+
+DEMO_DOWNLOAD_EVENTS = [
+    {"event": "manifest", "name": "素材文件夹", "client": "NOTEBOOK@192.168.1.27",
+     "detail": "清单已交付：24 个文件 / 186.0 MB", "percent": 100,
+     "time": "2026-12-01 09:41:20"},
+    {"event": "completed", "name": "素材文件夹", "client": "NOTEBOOK@192.168.1.27",
+     "detail": "完整下载完成", "percent": 100, "time": "2026-12-01 09:43:02"},
+    {"event": "progress", "name": "设计稿-v2-final.pdf", "client": "熊熊的 iPhone@192.168.1.31",
+     "detail": "8.9 MB / 12.4 MB", "percent": 72, "time": "2026-12-01 09:45:10"},
+]
+
 
 def _human_time(value):
     if not value:
@@ -125,6 +144,52 @@ def _normalize_history(entry):
         "meta": meta,
         "time": _human_time(entry.get("timestamp")),
         "timestamp": str(entry.get("timestamp") or ""),
+    }
+
+
+EVENT_LABELS = {
+    "start": "开始下载",
+    "manifest": "交付清单",
+    "progress": "传输进度",
+    "completed": "下载完成",
+    "interrupted": "传输中断",
+    "blocked": "拒绝访问",
+    "manual_cancel": "手动取消",
+}
+
+
+def _normalize_download_session(row):
+    kind = str(row.get("kind") or "file")
+    state = str(row.get("state") or "active")
+    percent = int(row.get("percent") or 0)
+    client = str(row.get("client") or "未知设备")
+    return {
+        "name": str(row.get("name") or row.get("file_id") or "未命名"),
+        "kind": kind,
+        "kindLabel": "目录" if kind == "folder" else "文件",
+        "client": client,
+        "sent": row.get("sent") or 0,
+        "total": row.get("total") or 0,
+        "sentText": f"{_format_size(row.get('sent'))} / {_format_size(row.get('total'))}",
+        "percent": percent,
+        "state": state,
+        "stateLabel": "已完成" if state == "completed" else "传输中",
+        "files": int(row.get("files") or 0),
+        "parts": int(row.get("parts") or 0),
+    }
+
+
+def _normalize_download_event(row):
+    event = str(row.get("event") or "")
+    client = str(row.get("client") or "未知设备")
+    return {
+        "event": event,
+        "eventLabel": EVENT_LABELS.get(event, event or "事件"),
+        "name": str(row.get("name") or "未命名"),
+        "client": client,
+        "detail": str(row.get("detail") or ""),
+        "percent": int(row.get("percent") or 0),
+        "time": str(row.get("time") or _human_time(row.get("at")) or "—"),
     }
 
 
@@ -195,6 +260,9 @@ class Backend(QObject):
         self._log_source = DEFAULT_SOURCE
         self._log_text = ""
         self._log_summary = "选择日志来源后读取；界面启动时不会主动读日志文件"
+        self._download_sessions = []
+        self._download_events = []
+        self._download_summary = "暂无下载记录"
 
         self._load_config()
         if self.demo:
@@ -301,6 +369,9 @@ class Backend(QObject):
         host = resolve_pair_host(self._server_host)
         self._addresses_text = host
         self._latest_summary = "来自 DESKTOP-PC · 24 字"
+        self._download_sessions = [_normalize_download_session(row) for row in DEMO_DOWNLOAD_SESSIONS]
+        self._download_events = [_normalize_download_event(row) for row in DEMO_DOWNLOAD_EVENTS]
+        self._download_summary = "1 个传输中 · 已完成 1 次 · 累计已发 194.7 MB"
         self.changed.emit()
 
     # ------------------------------------------------------------------ polling
@@ -327,6 +398,9 @@ class Backend(QObject):
             "serverVersion": "",
             "addressesText": "",
             "latestSummary": "",
+            "downloadSessions": [],
+            "downloadEvents": [],
+            "downloadSummary": "暂无下载记录",
         }
         try:
             status = requests.get(f"{base}/status", timeout=REQUEST_TIMEOUT)
@@ -400,6 +474,36 @@ class Backend(QObject):
             payload["fileAlive"] = ping.status_code == 200
         except requests.RequestException:
             pass
+        if payload["fileAlive"]:
+            try:
+                downloads_resp = requests.get(
+                    f"http://127.0.0.1:{self._file_server_port}/downloads",
+                    headers={"key": self._key},
+                    timeout=REQUEST_TIMEOUT,
+                )
+                if downloads_resp.status_code == 200:
+                    downloads = downloads_resp.json()
+                    if isinstance(downloads, dict):
+                        sessions = downloads.get("sessions") or []
+                        events = downloads.get("records") or []
+                        payload["downloadSessions"] = [
+                            _normalize_download_session(row)
+                            for row in sessions if isinstance(row, dict)
+                        ]
+                        payload["downloadEvents"] = [
+                            _normalize_download_event(row)
+                            for row in events[:30] if isinstance(row, dict)
+                        ]
+                        active = sum(1 for s in payload["downloadSessions"] if s["state"] != "completed")
+                        completed = int(downloads.get("completed_downloads") or 0)
+                        total_bytes = downloads.get("bytes_sent_total") or 0
+                        payload["downloadSummary"] = (
+                            f"{active} 个传输中 · 已完成 {completed} 次 · 累计已发 {_format_size(total_bytes)}"
+                            if (payload["downloadSessions"] or completed or total_bytes)
+                            else "暂无下载记录"
+                        )
+            except requests.RequestException:
+                pass
         online_count = sum(1 for d in payload["devices"] if d.get("online") is True)
         if payload["online"]:
             payload["statusText"] = f"已连接 · {online_count} 台设备在线" if online_count else "已连接"
@@ -424,6 +528,9 @@ class Backend(QObject):
         self._server_version = str(data.get("serverVersion") or "")
         self._addresses_text = str(data.get("addressesText") or "")
         self._latest_summary = str(data.get("latestSummary") or "")
+        self._download_sessions = data.get("downloadSessions") or []
+        self._download_events = data.get("downloadEvents") or []
+        self._download_summary = str(data.get("downloadSummary") or "暂无下载记录")
         self._load_outbox_count()
         self.changed.emit()
 
@@ -636,6 +743,9 @@ class Backend(QObject):
     logSource = Property(str, lambda self: self._log_source, notify=changed)
     logText = Property(str, lambda self: self._log_text, notify=changed)
     logSummary = Property(str, lambda self: self._log_summary, notify=changed)
+    downloadSessions = Property("QVariantList", lambda self: self._download_sessions, notify=changed)
+    downloadEvents = Property("QVariantList", lambda self: self._download_events, notify=changed)
+    downloadSummary = Property(str, lambda self: self._download_summary, notify=changed)
 
     def _mask_key(self):
         if not self._key:
