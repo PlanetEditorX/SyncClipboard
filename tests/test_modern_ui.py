@@ -171,11 +171,15 @@ class TestModernUiCompatibility(unittest.TestCase):
 
         self.assertIn("--onedir", command)
         self.assertNotIn("--onefile", command)
-        # Qt 由 PyInstaller 官方 hook 负责收集，不再手工搬运 customtkinter 资源
-        self.assertNotIn("--add-data", command)
+        # QML 文件需要显式打包；旧 customtkinter 资源不再手工搬运
+        add_data = [value for value in command if str(value).startswith("--add-data=")]
+        self.assertTrue(any("qml_prototype" in value for value in add_data), add_data)
+        self.assertFalse(any("customtkinter" in value for value in add_data))
         self.assertIn("--exclude-module=tkinter", command)
         self.assertIn("--exclude-module=customtkinter", command)
         self.assertTrue(any("QtQml" in value for value in command))
+        self.assertTrue(any("qrcode" in value for value in command))
+        self.assertNotIn("--exclude-module=PIL", command)
 
     def test_build_embeds_dpi_aware_manifest(self):
         """缺 manifest 时进程会被 DPI 虚拟化，200% 缩放下界面直接糊掉。"""

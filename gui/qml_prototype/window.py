@@ -1,8 +1,24 @@
 """把 QML 原型窗口装进同一进程里运行（供托盘与独立启动共用）。"""
 
+import sys
 from pathlib import Path
 
-QML_DIR = Path(__file__).resolve().parent / "qml"
+
+def _resolve_qml_dir():
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidate = Path(meipass) / "gui" / "qml_prototype" / "qml"
+            if candidate.is_dir():
+                return candidate
+        bundle = Path(sys.executable).resolve().parent / "_internal"
+        candidate = bundle / "gui" / "qml_prototype" / "qml"
+        if candidate.is_dir():
+            return candidate
+    return Path(__file__).resolve().parent / "qml"
+
+
+QML_DIR = _resolve_qml_dir()
 
 
 def load_qml_window(manager=None, demo=False, theme=None):

@@ -1,6 +1,7 @@
 """Build the Windows onedir distribution without side effects on import."""
 
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ SPEC_DIR = RELEASE_DIR / "spec"
 ENTRY_SCRIPT = PROJECT_ROOT / "gui" / "run.py"
 ICON_FILE = PROJECT_ROOT / "gui" / "icon" / "icon-active.png"
 MANIFEST_FILE = RELEASE_DIR / "app.manifest"
+QML_DIR = PROJECT_ROOT / "gui" / "qml_prototype" / "qml"
 
 
 def _configure_stdout():
@@ -51,8 +53,9 @@ def _configure_stdout():
 def build_command():
     """Return the PyInstaller command so CI can inspect it without building.
 
-    PySide6 有官方 hook，Qt 的 DLL 与平台插件会自动收集；这里只额外排除
-    确定用不到的模块（QML/Quick、tkinter、旧版 customtkinter）来控制体积。
+    PySide6 有官方 hook，Qt 的 DLL 与平台插件会自动收集；界面已切换为
+    Qt Quick/QML，需要保留 QtQml/QtQuick 与 qrcode/Pillow，并把 QML 文件
+    打进包内（gui/qml_prototype/qml）。
     """
     return [
         sys.executable,
@@ -78,12 +81,12 @@ def build_command():
         "--hidden-import=watchdog",
         "--hidden-import=watchdog.observers",
         "--hidden-import=watchdog.events",
+        "--hidden-import=qrcode",
+        "--hidden-import=PySide6.QtQml",
+        "--hidden-import=PySide6.QtQuick",
+        f"--add-data={QML_DIR}{os.pathsep}gui/qml_prototype/qml",
         "--exclude-module=tkinter",
         "--exclude-module=customtkinter",
-        # PIL 只被图标配色的单元测试用到，界面与托盘都走 QIcon，可整体排除
-        "--exclude-module=PIL",
-        "--exclude-module=PySide6.QtQml",
-        "--exclude-module=PySide6.QtQuick",
         "--exclude-module=PySide6.QtQuickWidgets",
         "--exclude-module=PySide6.Qt3DCore",
         "--exclude-module=PySide6.QtMultimedia",
