@@ -87,10 +87,12 @@ DEMO_DEVICES = [
 ]
 
 DEMO_DOWNLOAD_SESSIONS = [
-    {"name": "设计稿-v2-final.pdf", "kind": "file", "client": "熊熊的 iPhone@192.168.1.31",
+    {"file_id": "f-demo-1", "name": "设计稿-v2-final.pdf", "kind": "file",
+     "client": "熊熊的 iPhone@192.168.1.31",
      "sent": 9330680, "total": 13002342, "percent": 72, "state": "active",
      "parts": 1, "files": 1},
-    {"name": "素材文件夹", "kind": "folder", "client": "NOTEBOOK@192.168.1.27",
+    {"file_id": "f-demo-2", "name": "素材文件夹", "kind": "folder",
+     "client": "NOTEBOOK@192.168.1.27",
      "sent": 195035136, "total": 195035136, "percent": 100, "state": "completed",
      "parts": 24, "files": 24},
 ]
@@ -191,6 +193,7 @@ def _normalize_download_session(row):
     percent = int(row.get("percent") or 0)
     client = str(row.get("client") or "未知设备")
     return {
+        "fileId": str(row.get("file_id") or ""),
         "name": str(row.get("name") or row.get("file_id") or "未命名"),
         "kind": kind,
         "kindLabel": "目录" if kind == "folder" else "文件",
@@ -827,6 +830,38 @@ class Backend(QObject):
         self._auto_start = bool(checked)
         self.changed.emit()
         self.toast.emit("已开启开机后台启动" if checked else "已关闭开机启动")
+
+    @Slot(str, str, result=bool)
+    def cancel_download(self, file_id, client):
+        if self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作")
+            return False
+        file_id = str(file_id or "").strip()
+        if not file_id:
+            return False
+        try:
+            resp = requests.post(
+                f"http://127.0.0.1:{self._file_server_port}/downloads/cancel",
+                headers={"key": self._key},
+                json={"file_id": file_id, "client": str(client or "")},
+                timeout=REQUEST_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            self.toast.emit(f"取消失败：{exc}")
+            return False
+        if resp.status_code != 200:
+            self.toast.emit(f"取消失败：HTTP {resp.status_code}")
+            return False
+        message = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                message = str(body.get("message") or "")
+        except ValueError:
+            pass
+        self.toast.emit(message or "已取消")
+        self.refresh()
+        return True
 
     @Slot()
     def clear_history(self):

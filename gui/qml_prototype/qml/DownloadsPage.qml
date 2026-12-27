@@ -126,18 +126,41 @@ Item {
                                     }
                                 }
                             }
-                            Column {
+                            Row {
                                 anchors.right: parent.right
                                 anchors.rightMargin: 12
                                 anchors.verticalCenter: parent.verticalCenter
-                                spacing: 4
-                                Text { anchors.right: parent.right; text: modelData.percent + "%"; color: theme.text; font.pixelSize: 13; font.weight: Font.Bold; font.family: theme.fontFamily }
-                                Text { anchors.right: parent.right; text: modelData.sentText; color: theme.muted; font.pixelSize: 10; font.family: theme.fontFamily }
+                                spacing: 12
+                                Column {
+                                    spacing: 4
+                                    Text { anchors.right: parent.right; text: modelData.percent + "%"; color: theme.text; font.pixelSize: 13; font.weight: Font.Bold; font.family: theme.fontFamily }
+                                    Text { anchors.right: parent.right; text: modelData.sentText; color: theme.muted; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    Rectangle {
+                                        anchors.right: parent.right
+                                        height: 20; width: stateText.implicitWidth + 16; radius: 10
+                                        color: modelData.state === "completed" ? theme.successSoft : theme.accentSoft
+                                        Text { id: stateText; anchors.centerIn: parent; text: modelData.stateLabel; color: modelData.state === "completed" ? theme.success : theme.accentStrong; font.pixelSize: 10; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                                    }
+                                }
                                 Rectangle {
-                                    anchors.right: parent.right
-                                    height: 20; width: stateText.implicitWidth + 16; radius: 10
-                                    color: modelData.state === "completed" ? theme.successSoft : theme.accentSoft
-                                    Text { id: stateText; anchors.centerIn: parent; text: modelData.stateLabel; color: modelData.state === "completed" ? theme.success : theme.accentStrong; font.pixelSize: 10; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                                    width: 76; height: 30; radius: 9
+                                    color: cancelMouse.hovered ? theme.orangeSoft : theme.card
+                                    border.width: 1
+                                    border.color: cancelMouse.hovered ? theme.orange : theme.border
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: modelData.state === "completed" ? "取消共享" : "取消传输"
+                                        color: theme.muted
+                                        font.pixelSize: 11
+                                        font.family: theme.fontFamily
+                                    }
+                                    MouseArea {
+                                        id: cancelMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: page.backend.cancel_download(modelData.fileId, modelData.client)
+                                    }
                                 }
                             }
                         }

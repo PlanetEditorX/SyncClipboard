@@ -408,6 +408,29 @@ class TestQmlPrototype(unittest.TestCase):
         launcher.assert_called_once()
         fake_app.quit.assert_called_once()
 
+    def test_cancel_download_posts_to_local_file_server(self):
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        backend.demo = False
+        backend._file_server_port = 8899
+        backend._key = "secret"
+        toasts = []
+        backend.toast.connect(toasts.append)
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"status": "ok", "message": "已停止传输并取消共享"}
+        with patch("gui.qml_prototype.backend.requests.post", return_value=response) as post, \
+             patch.object(Backend, "refresh", lambda self: None):
+            self.assertTrue(backend.cancel_download("f1", "phone@192.168.1.31"))
+        url, kwargs = post.call_args[0][0], post.call_args[1]
+        self.assertTrue(url.endswith(":8899/downloads/cancel"))
+        self.assertEqual(kwargs["headers"]["key"], "secret")
+        self.assertEqual(kwargs["json"], {"file_id": "f1", "client": "phone@192.168.1.31"})
+        self.assertIn("取消共享", toasts[-1])
+
+        backend.demo = True
+        self.assertFalse(backend.cancel_download("f1", "phone@192.168.1.31"))
+
     def test_managed_quick_actions_call_tray_manager(self):
         from types import SimpleNamespace
         from gui.qml_prototype.backend import Backend
