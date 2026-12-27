@@ -329,6 +329,35 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertEqual(len(toasts), 5)
         self.assertTrue(all("演示模式" in message for message in toasts))
 
+    def test_demo_check_updates_is_offline_and_reports_message(self):
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        toasts = []
+        backend.toast.connect(toasts.append)
+        with patch("gui.qml_prototype.backend.check_for_update") as checker:
+            backend.check_updates()
+        checker.assert_not_called()
+        self.assertIn("已是最新版本", backend.updateMessage)
+        self.assertFalse(backend.updateHasUpdate)
+        self.assertTrue(any("已是最新版本" in message for message in toasts))
+
+    def test_update_check_result_sets_message(self):
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        toasts = []
+        backend.toast.connect(toasts.append)
+        backend._apply_update_result(
+            '{"error":"","has_update":true,"latest":"1.13.0","current":"1.12.32"}'
+        )
+        self.assertTrue(backend.updateHasUpdate)
+        self.assertIn("1.13.0", backend.updateMessage)
+        backend._apply_update_result('{"error":"boom"}')
+        self.assertFalse(backend.updateHasUpdate)
+        self.assertIn("检查更新失败", backend.updateMessage)
+        self.assertEqual(len(toasts), 2)
+
     def test_managed_quick_actions_call_tray_manager(self):
         from types import SimpleNamespace
         from gui.qml_prototype.backend import Backend

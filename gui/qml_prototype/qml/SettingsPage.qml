@@ -336,7 +336,7 @@ Item {
                 spacing: 16
                 Rectangle {
                     width: (parent.width - 16) / 2
-                    height: 120
+                    height: 150
                     radius: 18
                     color: theme.card
                     border.width: 1
@@ -354,20 +354,56 @@ Item {
                 }
                 Rectangle {
                     width: (parent.width - 16) / 2
-                    height: 120
+                    height: 150
                     radius: 18
                     color: theme.card
                     border.width: 1
                     border.color: theme.border
-                    Text { x: 20; y: 16; text: "关于此界面"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
+                    Text { x: 20; y: 16; text: "关于与更新"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
                     Text {
                         x: 20; y: 44
                         width: parent.width - 40
-                        text: "Qt Quick/QML 前端 + 现有 Python 后端；连接与同步模式可直接保存到现有配置，其他设置沿用原配置值，托盘与服务进程仍由正式程序管理。"
+                        text: "Qt Quick/QML 前端 + 现有 Python 后端；当前版本 v" + (page.backend ? page.backend.appVersion : "—")
                         color: theme.muted
                         font.pixelSize: 12
                         font.family: theme.fontFamily
+                    }
+                    Text {
+                        x: 20; y: 66
+                        width: parent.width - 150
+                        text: page.backend ? page.backend.updateMessage : ""
+                        color: page.backend && page.backend.updateHasUpdate ? theme.success : theme.muted
+                        font.pixelSize: 11
+                        font.family: theme.fontFamily
                         wrapMode: Text.WordWrap
+                    }
+                    Rectangle {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 20
+                        y: parent.height - 50
+                        width: 116
+                        height: 34
+                        radius: 10
+                        color: checkMouse.hovered ? theme.accentSoft : theme.cardAlt
+                        border.width: 1
+                        border.color: theme.border
+                        opacity: page.backend && page.backend.updateChecking ? 0.6 : 1.0
+                        Text {
+                            anchors.centerIn: parent
+                            text: page.backend && page.backend.updateChecking ? "检查中…" : "检查更新"
+                            color: theme.accentStrong
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            font.family: theme.fontFamily
+                        }
+                        MouseArea {
+                            id: checkMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !(page.backend && page.backend.updateChecking)
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: page.backend.check_updates()
+                        }
                     }
                 }
             }

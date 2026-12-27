@@ -14,7 +14,12 @@ import requests
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 from common.log_files import DEFAULT_SOURCE, LOG_SOURCES, read_log
-from common.updater import PROJECT_PAGE
+from common.updater import (
+    APP_VERSION,
+    PROJECT_PAGE,
+    UpdateSource,
+    check_for_update,
+)
 from common.utils import BASE_DIR, open_path, open_url
 from gui.config_manager import ConfigManager
 from gui.main_window import validate_client_settings
@@ -250,6 +255,7 @@ class Backend(QObject):
     toast = Signal(str)
     _pollResult = Signal(str)
     _doctorResult = Signal(str)
+    _updateResult = Signal(str)
 
     def __init__(self, demo=False, manager=None):
         super().__init__()
@@ -277,6 +283,9 @@ class Backend(QObject):
         self._update_source = "direct"
         self._update_mirror_prefix = "https://gh-proxy.com"
         self._update_proxy = ""
+        self._update_message = f"当前版本 v{APP_VERSION}"
+        self._update_checking = False
+        self._update_has_update = False
         self._sync_dirty = False
         self._appearance_mode = "System"
         self._dark = system_prefers_dark()
@@ -332,6 +341,7 @@ class Backend(QObject):
 
         self._pollResult.connect(self._apply_poll)
         self._doctorResult.connect(self._apply_doctor)
+        self._updateResult.connect(self._apply_update_result)
 
         if self.demo:
             self._apply_demo()
@@ -771,6 +781,68 @@ class Backend(QObject):
         if not ok:
             self.toast.emit(f"无法打开浏览器：{error}")
 
+    # ------------------------------------------------------------------ updates
+    @Slot()
+    def check_updates(self):
+        if self._update_checking:
+            return
+        if self.demo:
+            self._update_message = f"演示模式：已是最新版本 v{APP_VERSION}"
+            self._update_has_update = False
+            self.changed.emit()
+            self.toast.emit("演示模式：已是最新版本")
+            return
+        self._update_checking = True
+        self._update_message = "正在检查更新…"
+        self.changed.emit()
+        threading.Thread(
+            target=self._update_worker, name="qml-update-check", daemon=True
+        ).start()
+
+    def _update_worker(self):
+        try:
+            source = UpdateSource(
+                mode=self._update_source,
+                mirror_prefix=self._update_mirror_prefix,
+                proxy=self._update_proxy,
+            )
+            result = check_for_update(source=source)
+            payload = {
+                "error": result.error or "",
+                "has_update": bool(result.has_update),
+                "latest": result.latest_version or "",
+                "current": result.current_version or APP_VERSION,
+            }
+        except Exception as exc:  # noqa: BLE001
+            payload = {"error": str(exc), "has_update": False, "latest": "",
+                       "current": APP_VERSION}
+        self._updateResult.emit(json.dumps(payload, ensure_ascii=False))
+
+    @Slot(str)
+    def _apply_update_result(self, raw):
+        self._update_checking = False
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            data = {"error": "响应解析失败"}
+        error = str(data.get("error") or "")
+        if error:
+            self._update_message = f"检查更新失败：{error}"
+            self._update_has_update = False
+        elif data.get("has_update"):
+            self._update_has_update = True
+            self._update_message = (
+                f"发现新版本 v{data.get('latest')}（当前 v{data.get('current')}），"
+                "请到 Releases 下载安装包"
+            )
+        else:
+            self._update_has_update = False
+            self._update_message = (
+                f"已是最新版本 v{data.get('current') or APP_VERSION}"
+            )
+        self.changed.emit()
+        self.toast.emit(self._update_message)
+
     # ------------------------------------------------------------------ clients
     def _api_base(self):
         host = str(self._server_host or "").strip()
@@ -1104,6 +1176,10 @@ class Backend(QObject):
     updateSource = Property(str, lambda self: self._update_source, notify=changed)
     updateMirrorPrefix = Property(str, lambda self: self._update_mirror_prefix, notify=changed)
     updateProxy = Property(str, lambda self: self._update_proxy, notify=changed)
+    appVersion = Property(str, lambda self: APP_VERSION, notify=changed)
+    updateMessage = Property(str, lambda self: self._update_message, notify=changed)
+    updateChecking = Property(bool, lambda self: self._update_checking, notify=changed)
+    updateHasUpdate = Property(bool, lambda self: self._update_has_update, notify=changed)
     serverVersion = Property(str, lambda self: self._server_version, notify=changed)
     addressesText = Property(str, lambda self: self._addresses_text, notify=changed)
     latestSummary = Property(str, lambda self: self._latest_summary, notify=changed)
