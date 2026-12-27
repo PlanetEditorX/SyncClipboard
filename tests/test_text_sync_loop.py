@@ -115,6 +115,32 @@ class TestTextSyncLoopPrevention(unittest.TestCase):
             self.assertIsNone(sync_client._get_local_text_to_push())
 
     @patch('client.main_menu.pyperclip.copy')
+    def test_remote_push_applied_when_server_and_client_share_latest_file(self, mock_copy):
+        """本机同时跑服务端和客户端：服务端先写 text_latest.json 再推送，不能被误判重复丢掉。"""
+        file_server, sync_client = self._make_client()
+        tracker = TextTracker()
+        remote_item = build_text_item(
+            "来自手机的文本",
+            "Pixel-8",
+            timestamp="2026-08-23T10:00:00",
+        )
+        tracker.update(remote_item, force_latest=True)
+
+        with patch.object(sync_client, 'safe_paste', return_value=""):
+            response = file_server.app.test_client().post(
+                "/update/current_latest",
+                json={
+                    "key": "secret",
+                    "type": "text",
+                    "latest_global": remote_item,
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        mock_copy.assert_called_once_with("来自手机的文本")
+        self.assertEqual(sync_client.last_remote_id, remote_item["id"])
+
+    @patch('client.main_menu.pyperclip.copy')
     def test_remote_text_already_in_clipboard_is_not_rewritten(self, mock_copy):
         """同一段文字被服务器推第二遍时，不能再写剪贴板、也不能再触发提示。"""
         file_server, sync_client = self._make_client()

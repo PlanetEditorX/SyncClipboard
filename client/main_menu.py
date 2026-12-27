@@ -447,7 +447,11 @@ class SyncClient:
         source = latest.get("source")
         if not item_id or content is None or source == self.local_name:
             return False
-        if item_id == self.last_remote_id or self.tracker.is_duplicate(item_id):
+        # 本机同时跑服务端时客户端与服务端共用 latest/text_latest.json：
+        # 服务端推送前已把该事件 id 写进 global_ids，这里再查 is_duplicate
+        # 会把所有远程推送都当成重复而丢掉。用进程内的 last_remote_id +
+        # 剪贴板内容比对去重即可；服务端本身已按 pasted/delivered 记账。
+        if item_id == self.last_remote_id:
             return False
 
         with self.clipboard_lock:

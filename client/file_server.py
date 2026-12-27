@@ -298,9 +298,8 @@ class FileServer:
                     if self._remote_text_handler is not None:
                         self._remote_text_handler(latest)
                     elif latest["id"] != self.last_remote_id:
-                        # 更新到文件
-                        if self.tracker.is_duplicate(latest["id"]):
-                            return jsonify({"status": "duplicate", "message": "重复内容"}), 200
+                        # 更新到文件（不再用共享的 text_latest.json 判重：
+                        # 本机服务端推送前已把该 id 写入 global_ids）
                         # 更新剪贴板
                         with self.clipboard_lock:
                             pyperclip.copy(latest["content"])
