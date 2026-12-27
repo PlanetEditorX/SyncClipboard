@@ -226,6 +226,9 @@ class TrayManager(QObject):
         self.watcher = FileWatcherHandler(self.clipboard_handler, self.config)
 
         self.window = None
+        self.qml_engine = None
+        self.qml_backend = None
+        self.qml_window = None
         self.tray = None
         self.menu = None
         self._actions = ServiceActionQueue(on_change=self._on_service_change)
@@ -355,6 +358,8 @@ class TrayManager(QObject):
 
         self.action_open = menu.addAction("打开 SyncClipboard")
         self.action_open.triggered.connect(self.show_main_window)
+        self.action_open_qml = menu.addAction("新版界面（QML 预览）")
+        self.action_open_qml.triggered.connect(self.open_qml_window)
         self.action_fetch = menu.addAction("获取共享文件")
         self.action_fetch.triggered.connect(self.fetch_shared_file)
         menu.addSeparator()
@@ -453,6 +458,30 @@ class TrayManager(QObject):
             self.window.show_window()
         else:
             post_to_main_thread_no_wait(self.window.show_window)
+
+    def open_qml_window(self, *_args):
+        """打开新版 Qt Quick/QML 界面（与正式 PySide6 窗口共用同一套服务与配置）。"""
+        if threading.current_thread() is threading.main_thread():
+            self._open_qml_window()
+        else:
+            post_to_main_thread_no_wait(self._open_qml_window)
+
+    def _open_qml_window(self):
+        if self.qml_engine is None or not self.qml_engine.rootObjects():
+            from gui.qml_prototype.window import load_qml_window
+
+            self.qml_engine, self.qml_backend, self.qml_window = load_qml_window(
+                manager=self
+            )
+            if self.qml_window is None:
+                logger.error("QML 界面加载失败")
+                return
+        window = self.qml_window
+        window.show()
+        try:
+            window.requestActivate()
+        except Exception:  # noqa: BLE001
+            logger.debug("QML 窗口激活请求失败", exc_info=True)
 
     def hide_main_window(self, *_args):
         if self.window is None:

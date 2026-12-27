@@ -250,11 +250,13 @@ class Backend(QObject):
     _pollResult = Signal(str)
     _doctorResult = Signal(str)
 
-    def __init__(self, demo=False):
+    def __init__(self, demo=False, manager=None):
         super().__init__()
         self.demo = bool(demo)
+        self._manager_arg = manager
         self._busy = False
         self._doctor_running = False
+        self._service_state = {}
 
         self._server_host = "127.0.0.1"
         self._server_port = 8000
@@ -301,6 +303,7 @@ class Backend(QObject):
 
         self._load_config()
         if self.demo:
+            self._manager_arg = None
             self._server_host = "192.168.1.24"
             self._server_port = 8000
             self._file_server_port = 8899
@@ -326,6 +329,7 @@ class Backend(QObject):
         if self.demo:
             self._apply_demo()
         else:
+            self._update_service_state()
             self.refresh()
 
         self._timer = QTimer(self)
@@ -337,9 +341,13 @@ class Backend(QObject):
     # ------------------------------------------------------------------ config
     def _load_config(self):
         try:
-            manager = ConfigManager()
-            manager.load_state()
-            manager.load_client_config()
+            owner = getattr(self._manager_arg, "config", None)
+            if owner is not None:
+                manager = owner
+            else:
+                manager = ConfigManager()
+                manager.load_state()
+                manager.load_client_config()
             self._manager = manager
         except Exception:  # noqa: BLE001
             self._manager = None
@@ -368,6 +376,18 @@ class Backend(QObject):
             self._dark = False
         else:
             self._dark = system_prefers_dark()
+
+    def _update_service_state(self):
+        if self._manager_arg is None or self.demo:
+            self._service_state = {}
+            return
+        try:
+            state = self._manager_arg.get_service_state()
+        except Exception:  # noqa: BLE001
+            self._service_state = {}
+            return
+        if isinstance(state, dict):
+            self._service_state = dict(state)
 
     def _load_outbox_count(self):
         path = Path(BASE_DIR) / "latest" / "client_outbox.json"
@@ -598,6 +618,7 @@ class Backend(QObject):
         self._download_summary = str(data.get("downloadSummary") or "暂无下载记录")
         self._can_manage = bool(data.get("canManage"))
         self._clients_summary = str(data.get("clientsSummary") or "")
+        self._update_service_state()
         self._load_outbox_count()
         self.changed.emit()
 
@@ -637,6 +658,31 @@ class Backend(QObject):
             self._doctor_items = []
         failed = sum(1 for item in self._doctor_items if not item.get("ok"))
         self._doctor_summary = "全部检查通过" if failed == 0 else f"{failed} 项异常"
+        self.changed.emit()
+
+    # ------------------------------------------------------------------ services
+    @Slot(str, bool)
+    def set_service_enabled(self, service, enabled):
+        if self._manager_arg is None or self.demo:
+            self.toast.emit("需要从托盘打开新版界面才能控制服务进程")
+            return
+        if service not in ("server", "client"):
+            return
+        try:
+            accepted = self._manager_arg.request_service_state(service, bool(enabled))
+        except Exception as exc:  # noqa: BLE001
+            self.toast.emit(f"服务操作失败：{exc}")
+            return
+        if not accepted:
+            self.toast.emit("服务正忙，请稍后再试")
+            return
+        self.toast.emit("已提交服务开关请求")
+        self._update_service_state()
+        self.changed.emit()
+        QTimer.singleShot(800, self._deferred_service_sync)
+
+    def _deferred_service_sync(self):
+        self._update_service_state()
         self.changed.emit()
 
     # ------------------------------------------------------------------ clients
@@ -837,10 +883,26 @@ class Backend(QObject):
         self._file_ttl_minutes = _num_text(values["file_share_ttl_minutes"])
         self._share_download_limit = _num_text(values["share_download_limit"])
         self._notify_remote_push = values["notify_remote_push"]
-        self._sync_dirty = False
         self._prepare_pairing()
+        restart_message = "配置已保存，重启服务后生效"
+        if self._manager_arg is not None:
+            try:
+                state = self._manager_arg.get_service_state()
+            except Exception:  # noqa: BLE001
+                state = {}
+            needs_restart = previous_ttl != values["file_share_ttl_minutes"] or (
+                previous_key != values["key"] and (is_local or server_running)
+            )
+            if needs_restart and state.get("server_enabled"):
+                if self._manager_arg.restart_services_async():
+                    restart_message = "配置已保存，正在重启服务…"
+            elif state.get("client_enabled"):
+                if self._manager_arg.restart_client_async():
+                    restart_message = "配置已保存，正在重启客户端…"
+        self._sync_dirty = False
+        self._update_service_state()
         self.changed.emit()
-        self.toast.emit("配置已保存，重启服务后生效")
+        self.toast.emit(restart_message)
         self.refresh()
         return True
 
@@ -880,6 +942,32 @@ class Backend(QObject):
     online = Property(bool, lambda self: self._online, notify=changed)
     serverAlive = Property(bool, lambda self: self._server_alive, notify=changed)
     fileAlive = Property(bool, lambda self: self._file_alive, notify=changed)
+    managed = Property(
+        bool, lambda self: self._manager_arg is not None and not self.demo, notify=changed
+    )
+    serverEnabled = Property(
+        bool, lambda self: bool(self._service_state.get("server_enabled")), notify=changed
+    )
+    clientEnabled = Property(
+        bool, lambda self: bool(self._service_state.get("client_enabled")), notify=changed
+    )
+    serverRunning = Property(
+        bool,
+        lambda self: bool(self._service_state.get("server_alive"))
+        if self._manager_arg is not None and not self.demo
+        else self._server_alive,
+        notify=changed,
+    )
+    clientRunning = Property(
+        bool,
+        lambda self: bool(self._service_state.get("client_alive"))
+        if self._manager_arg is not None and not self.demo
+        else self._online,
+        notify=changed,
+    )
+    busy = Property(
+        bool, lambda self: bool(self._service_state.get("busy")), notify=changed
+    )
     historyItems = Property("QVariantList", lambda self: self._history_items, notify=changed)
     historyCount = Property(int, lambda self: self._history_count, notify=changed)
     devices = Property("QVariantList", lambda self: self._devices, notify=changed)

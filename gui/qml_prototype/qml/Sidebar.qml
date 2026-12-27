@@ -236,7 +236,9 @@ Rectangle {
                     font.family: theme.fontFamily
                 }
                 Text {
-                    text: sidebar.backend && sidebar.backend.online ? "本机服务运行中" : "等待连接服务端"
+                    text: sidebar.backend && sidebar.backend.managed
+                          ? (sidebar.backend.serverRunning || sidebar.backend.clientRunning ? "服务进程运行中" : (sidebar.backend.serverEnabled || sidebar.backend.clientEnabled ? "服务等待启动" : "本机服务已停止"))
+                          : (sidebar.backend && sidebar.backend.online ? "本机服务运行中" : "等待连接服务端")
                     color: theme.muted
                     font.pixelSize: 10
                     font.family: theme.fontFamily

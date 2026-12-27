@@ -93,6 +93,7 @@ class TestTrayHasNoRepositoryEntry(unittest.TestCase):
             labels,
             [
                 "打开 SyncClipboard",
+                "新版界面（QML 预览）",
                 "获取共享文件",
                 "同步客户端",
                 "本机服务器",

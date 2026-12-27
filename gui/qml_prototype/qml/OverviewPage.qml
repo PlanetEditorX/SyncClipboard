@@ -260,19 +260,26 @@ Item {
                             spacing: 8
                             Text { text: "本机服务器"; color: theme.text; font.pixelSize: 13; font.weight: Font.Bold; font.family: theme.fontFamily }
                             Rectangle {
-                                height: 19; width: 54; radius: 10
-                                color: backend && backend.serverAlive ? theme.successSoft : theme.cardAlt
-                                Text { anchors.centerIn: parent; text: backend && backend.serverAlive ? "运行中" : "未运行"; color: backend && backend.serverAlive ? theme.success : theme.muted; font.pixelSize: 10; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                                height: 19; width: 64; radius: 10
+                                color: backend && backend.serverRunning ? theme.successSoft : theme.cardAlt
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: backend && backend.serverRunning ? "运行中" : (backend && backend.serverEnabled ? "已启用·未运行" : "已停止")
+                                    color: backend && backend.serverRunning ? theme.success : theme.muted
+                                    font.pixelSize: 10; font.weight: Font.DemiBold; font.family: theme.fontFamily
+                                }
                             }
                         }
                         Text { text: "监听 " + (backend ? backend.serverPort : 8000) + " · 21 个鉴权路由 · 局域网中转"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
                     }
                     Rectangle {
+                        id: serverSwitch
                         anchors.right: parent.right; anchors.rightMargin: 18
                         anchors.verticalCenter: parent.verticalCenter
                         width: 44; height: 25; radius: 13
-                        color: backend && backend.serverAlive ? theme.accent : theme.faint
+                        color: backend && (backend.serverRunning || backend.serverEnabled) ? theme.accent : theme.faint
                         Rectangle { anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter; width: 19; height: 19; radius: 10; color: "#ffffff" }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.set_service_enabled("server", !backend.serverEnabled) }
                     }
                 }
 
@@ -296,9 +303,14 @@ Item {
                             spacing: 8
                             Text { text: "同步客户端"; color: theme.text; font.pixelSize: 13; font.weight: Font.Bold; font.family: theme.fontFamily }
                             Rectangle {
-                                height: 19; width: 54; radius: 10
-                                color: backend && backend.online ? theme.successSoft : theme.cardAlt
-                                Text { anchors.centerIn: parent; text: backend && backend.online ? "已连接" : "未连接"; color: backend && backend.online ? theme.success : theme.muted; font.pixelSize: 10; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                                height: 19; width: 64; radius: 10
+                                color: backend && backend.clientRunning ? theme.successSoft : theme.cardAlt
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: backend && backend.clientRunning ? "运行中" : (backend && backend.clientEnabled ? "已启用·未运行" : "已停止")
+                                    color: backend && backend.clientRunning ? theme.success : theme.muted
+                                    font.pixelSize: 10; font.weight: Font.DemiBold; font.family: theme.fontFamily
+                                }
                             }
                         }
                         Text {
@@ -307,11 +319,13 @@ Item {
                         }
                     }
                     Rectangle {
+                        id: clientSwitch
                         anchors.right: parent.right; anchors.rightMargin: 18
                         anchors.verticalCenter: parent.verticalCenter
                         width: 44; height: 25; radius: 13
-                        color: backend && backend.online ? theme.accent : theme.faint
+                        color: backend && (backend.clientRunning || backend.clientEnabled) ? theme.accent : theme.faint
                         Rectangle { anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter; width: 19; height: 19; radius: 10; color: "#ffffff" }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.set_service_enabled("client", !backend.clientEnabled) }
                     }
                 }
             }

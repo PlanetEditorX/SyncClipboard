@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 QML_DIR = Path(__file__).resolve().parent.parent / "gui" / "qml_prototype" / "qml"
 
@@ -11,14 +11,14 @@ class TestQmlPrototype(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtWidgets import QApplication
 
-        cls.app = QGuiApplication.instance()
+        cls.app = QApplication.instance()
         if cls.app is None:
             try:
-                cls.app = QGuiApplication([])
+                cls.app = QApplication([])
             except Exception as exc:  # noqa: BLE001
-                raise unittest.SkipTest(f"无法创建 QGuiApplication: {exc}")
+                raise unittest.SkipTest(f"无法创建 QApplication: {exc}")
 
     def test_demo_backend_exposes_design_data(self):
         from gui.qml_prototype.backend import Backend
@@ -188,6 +188,89 @@ class TestQmlPrototype(unittest.TestCase):
         post.assert_not_called()
         self.assertTrue(all("演示模式" in message for message in toasts))
 
+    def test_managed_backend_reflects_service_state_and_triggers_restart(self):
+        import json
+        from types import SimpleNamespace
+        from gui.config_manager import ConfigManager
+        from gui.qml_prototype.backend import Backend
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            state_file = temp / "config" / "gui_state.json"
+            client_file = temp / "config" / "client_config.json"
+            server_file = temp / "config" / "server_config.json"
+            state_file.parent.mkdir(parents=True)
+            state_file.write_text(
+                json.dumps({"server_running": True, "client_running": True}),
+                encoding="utf-8",
+            )
+            client_file.write_text(
+                json.dumps({
+                    "server_host": "127.0.0.1",
+                    "server_port": 8000,
+                    "key": "secret",
+                    "local_name": "Office-PC",
+                    "file_server_port": 8899,
+                    "save_path": str(temp),
+                }),
+                encoding="utf-8",
+            )
+            server_file.write_text(
+                json.dumps({
+                    "host": "0.0.0.0",
+                    "port": 8000,
+                    "key": "secret",
+                    "local_name": "Server",
+                }),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(ConfigManager, "STATE_FILE", state_file),
+                patch.object(ConfigManager, "CLIENT_CONFIG", client_file),
+                patch.object(ConfigManager, "SERVER_CONFIG", server_file),
+                patch.object(ConfigManager, "TEXT_LATEST_FILE", temp / "latest" / "text_latest.json"),
+                patch.object(ConfigManager, "FILE_LATEST_FILE", temp / "latest" / "file_latest.json"),
+                patch.object(Backend, "refresh", lambda self: None),
+            ):
+                manager = ConfigManager()
+                manager.load_state()
+                manager.load_client_config()
+                state = {
+                    "server_enabled": True,
+                    "client_enabled": True,
+                    "server_alive": True,
+                    "client_alive": False,
+                    "busy": False,
+                }
+                owner = SimpleNamespace(
+                    config=manager,
+                    get_service_state=lambda: dict(state),
+                    request_service_state=MagicMock(return_value=True),
+                    restart_services_async=MagicMock(return_value=True),
+                    restart_client_async=MagicMock(return_value=True),
+                )
+                backend = Backend(demo=False, manager=owner)
+                backend._timer.stop()
+                self.assertTrue(backend.managed)
+                self.assertTrue(backend.serverEnabled)
+                self.assertTrue(backend.clientEnabled)
+                self.assertTrue(backend.serverRunning)
+                self.assertFalse(backend.clientRunning)
+
+                backend.set_service_enabled("server", False)
+                owner.request_service_state.assert_called_once_with("server", False)
+
+                toasts = []
+                backend.toast.connect(toasts.append)
+                self.assertTrue(
+                    backend.save_connection(
+                        "127.0.0.1", "8000", "Office-PC", "8899",
+                        "secret", str(temp), "both", "both",
+                    )
+                )
+                owner.restart_client_async.assert_called_once()
+                self.assertTrue(any("重启客户端" in message for message in toasts))
+
     def test_load_log_reads_requested_source(self):
         from types import SimpleNamespace
         from gui.qml_prototype.backend import Backend
@@ -211,6 +294,15 @@ class TestQmlPrototype(unittest.TestCase):
         with patch("gui.qml_prototype.backend.read_log", return_value=failure):
             backend.load_log("server")
         self.assertIn("尚未生成日志文件", backend.logText)
+
+    def test_window_loader_creates_qml_window(self):
+        from gui.qml_prototype.window import load_qml_window
+
+        engine, backend, window = load_qml_window(demo=True)
+        self.assertIsNotNone(window)
+        self.assertEqual(window.property("activePage"), "overview")
+        window.setProperty("visible", False)
+        window.close()
 
     def test_copy_text_updates_clipboard(self):
         from PySide6.QtGui import QGuiApplication
