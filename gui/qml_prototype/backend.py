@@ -509,15 +509,36 @@ class Backend(QObject):
             else:
                 self._pair_link = build_pair_link(self._manager)
             import qrcode
+            from PySide6.QtGui import QColor, QImage, QPainter
 
-            qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=2)
+            qr = qrcode.QRCode(
+                error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=2
+            )
             qr.add_data(self._pair_link)
             qr.make(fit=True)
-            image = qr.make_image(fill_color="black", back_color="white")
+            matrix = qr.get_matrix()
+            scale = 8
+            size = max(1, len(matrix)) * scale
+            image = QImage(size, size, QImage.Format_RGB32)
+            image.fill(QColor("#ffffff"))
+            painter = QPainter(image)
+            black = QColor("#000000")
+            for row_index, row in enumerate(matrix):
+                for col_index, dark in enumerate(row):
+                    if dark:
+                        painter.fillRect(
+                            col_index * scale,
+                            row_index * scale,
+                            scale,
+                            scale,
+                            black,
+                        )
+            painter.end()
             folder = Path(tempfile.gettempdir()) / "syncclipboard_qml_proto"
             folder.mkdir(parents=True, exist_ok=True)
             qr_path = folder / "pairing.png"
-            image.save(str(qr_path))
+            if not image.save(str(qr_path), "PNG"):
+                raise RuntimeError("二维码 PNG 写入失败")
             self._qr_source = QUrl.fromLocalFile(str(qr_path)).toString()
         except Exception:  # noqa: BLE001
             self._qr_source = ""

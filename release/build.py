@@ -54,8 +54,9 @@ def build_command():
     """Return the PyInstaller command so CI can inspect it without building.
 
     PySide6 有官方 hook，Qt 的 DLL 与平台插件会自动收集；界面已切换为
-    Qt Quick/QML，需要保留 QtQml/QtQuick 与 qrcode/Pillow，并把 QML 文件
-    打进包内（gui/qml_prototype/qml）。
+    Qt Quick/QML，需要保留 QtQml/QtQuick 与 qrcode，并把 QML 文件
+    打进包内（gui/qml_prototype/qml）。二维码改用 QImage/QPainter 绘制，
+    Pillow 仅测试使用，打包时整体排除（省约 12MB）。
     """
     return [
         sys.executable,
@@ -87,6 +88,7 @@ def build_command():
         f"--add-data={QML_DIR}{os.pathsep}gui/qml_prototype/qml",
         "--exclude-module=tkinter",
         "--exclude-module=customtkinter",
+        "--exclude-module=PIL",
         "--exclude-module=PySide6.QtQuickWidgets",
         "--exclude-module=PySide6.Qt3DCore",
         "--exclude-module=PySide6.QtMultimedia",
@@ -189,13 +191,8 @@ PRUNABLE_GLOBS = (
     "PySide6/Qt6Help*.dll",
     "PySide6/Qt6Test*.dll",
     "PySide6/Qt6Lottie*.dll",
-    # qrcode 只用 PIL 的 Image + PNG 保存；这些编解码扩展（avif/freetype/webp 等）
-    # 合计约 10MB，不参与生成二维码，可删掉
-    "PIL/_avif*",
-    "PIL/_imagingft*",
-    "PIL/_webp*",
-    "PIL/_imagingcms*",
-    "PIL/_imagingtk*",
+    # Qt Creator 设计期类型描述，运行时不加载，约 1MB
+    "PySide6/**/*.qmltypes",
 )
 
 
