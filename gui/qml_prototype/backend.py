@@ -6,10 +6,8 @@
 
 import json
 import shutil
-import struct
 import tempfile
 import threading
-import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -37,33 +35,8 @@ from common.utils import BASE_DIR, open_path, open_url
 from gui.config_manager import ConfigManager
 from gui.main_window import validate_client_settings
 from gui.qt_doctor import run_diagnostics
-from gui.qt_pairing import build_pair_link, resolve_pair_host
+from gui.qt_pairing import build_pair_link, qr_png_bytes, resolve_pair_host
 from gui.qt_theme import system_prefers_dark
-
-
-def write_qr_png(matrix, path, scale=8):
-    if not matrix or not matrix[0]:
-        raise ValueError("二维码矩阵为空")
-    size = len(matrix) * scale
-    rows = []
-    for row in matrix:
-        pixels = bytearray()
-        for dark in row:
-            pixels.extend((b"\x00\x00\x00" if dark else b"\xff\xff\xff") * scale)
-        rows.append((b"\x00" + bytes(pixels)) * scale)
-    raw = b"".join(rows)
-
-    def chunk(tag, data):
-        body = tag + data
-        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
-
-    png = (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(raw, 9))
-        + chunk(b"IEND", b"")
-    )
-    Path(path).write_bytes(png)
 
 REQUEST_TIMEOUT = (1.2, 3)
 POLL_INTERVAL_MS = 5000
@@ -545,7 +518,7 @@ class Backend(QObject):
             folder = Path(tempfile.gettempdir()) / "syncclipboard_qml_proto"
             folder.mkdir(parents=True, exist_ok=True)
             qr_path = folder / "pairing.png"
-            write_qr_png(qr.get_matrix(), qr_path)
+            qr_path.write_bytes(qr_png_bytes(qr.get_matrix()))
             self._qr_source = QUrl.fromLocalFile(str(qr_path)).toString()
         except Exception:  # noqa: BLE001
             self._qr_source = ""

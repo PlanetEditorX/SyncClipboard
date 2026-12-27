@@ -5,8 +5,9 @@ Android 客户端自动填入服务器地址、端口、密钥与本机名称（
 android MainActivity 的 deep link 处理）。
 """
 
-import io
 import socket
+import struct
+import zlib
 from urllib.parse import quote, urlencode
 
 from PySide6.QtCore import Qt
@@ -68,8 +69,32 @@ def build_pair_link(config):
     return f"syncclipboard://pair?{query}"
 
 
+def qr_png_bytes(matrix, scale=8):
+    if not matrix or not matrix[0]:
+        raise ValueError("二维码矩阵为空")
+    size = len(matrix) * scale
+    rows = []
+    for row in matrix:
+        pixels = bytearray()
+        for dark in row:
+            pixels.extend((b"\x00\x00\x00" if dark else b"\xff\xff\xff") * scale)
+        rows.append((b"\x00" + bytes(pixels)) * scale)
+    raw = b"".join(rows)
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
 def make_qr_pixmap(text, size=220):
-    """把文本生成二维码 QPixmap；qrcode 不可用时返回 None。"""
+    """鎶婃枃鏈敓鎴愪簩缁寸爜 QPixmap锛泀rcode 涓嶅彲鐢ㄦ椂杩斿洖 None銆?"""
     try:
         import qrcode
         from qrcode.constants import ERROR_CORRECT_M
@@ -78,11 +103,8 @@ def make_qr_pixmap(text, size=220):
     qr = qrcode.QRCode(error_correction=ERROR_CORRECT_M, box_size=8, border=2)
     qr.add_data(text)
     qr.make(fit=True)
-    image = qr.make_image(fill_color="black", back_color="white")
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
     pixmap = QPixmap()
-    if not pixmap.loadFromData(buffer.getvalue(), "PNG"):
+    if not pixmap.loadFromData(qr_png_bytes(qr.get_matrix()), "PNG"):
         return None
     return pixmap.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
