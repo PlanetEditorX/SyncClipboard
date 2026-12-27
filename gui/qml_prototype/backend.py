@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 from common.utils import BASE_DIR
 from gui.config_manager import ConfigManager
+from gui.main_window import validate_client_settings
 from gui.qt_doctor import run_diagnostics
 from gui.qt_pairing import build_pair_link, resolve_pair_host
 from gui.qt_theme import system_prefers_dark
@@ -168,8 +169,10 @@ class Backend(QObject):
         self._file_server_port = 8899
         self._local_name = "DESKTOP-PC"
         self._key = ""
+        self._save_path = ""
         self._text_mode = "both"
         self._file_mode = "both"
+        self._sync_dirty = False
         self._appearance_mode = "System"
         self._dark = system_prefers_dark()
 
@@ -196,6 +199,7 @@ class Backend(QObject):
             self._file_server_port = 8899
             self._local_name = "DESKTOP-PC"
             self._key = "demo-key"
+            self._save_path = "D:/Downloads"
             self._text_mode = "both"
             self._file_mode = "both"
             self._manager = None
@@ -231,6 +235,7 @@ class Backend(QObject):
         self._file_server_port = int(getattr(manager, "file_server_port", 8899) or 8899)
         self._local_name = str(getattr(manager, "local_name", "") or "DESKTOP-PC")
         self._key = str(getattr(manager, "key", "") or "")
+        self._save_path = str(getattr(manager, "save_path", "") or "")
         self._text_mode = str(getattr(manager, "text_sync_mode", "both") or "both")
         self._file_mode = str(getattr(manager, "file_sync_mode", "both") or "both")
         self._appearance_mode = str(getattr(manager, "appearance_mode", "System") or "System")
@@ -469,14 +474,16 @@ class Backend(QObject):
     @Slot(str)
     def preview_text_mode(self, mode):
         self._text_mode = str(mode or "both")
+        self._sync_dirty = True
         self.changed.emit()
-        self.toast.emit("原型预览：同步模式未写入配置")
+        self.toast.emit("同步模式已修改，点「保存并应用」后生效")
 
     @Slot(str)
     def preview_file_mode(self, mode):
         self._file_mode = str(mode or "both")
+        self._sync_dirty = True
         self.changed.emit()
-        self.toast.emit("原型预览：同步模式未写入配置")
+        self.toast.emit("同步模式已修改，点「保存并应用」后生效")
 
     @Slot(str)
     def preview_appearance(self, mode):
@@ -490,7 +497,80 @@ class Backend(QObject):
             self._dark = False
         else:
             self._dark = system_prefers_dark()
+        if self._manager is not None and not self.demo:
+            self._manager.appearance_mode = mode
+            if not self._manager.save_state():
+                self.toast.emit("外观偏好保存失败")
         self.changed.emit()
+
+    def _persist_settings(self, host, port, name, file_port, key, save_path,
+                          text_mode, file_mode):
+        if self.demo or self._manager is None:
+            self.toast.emit("演示模式：未写入配置")
+            return False
+        manager = self._manager
+        try:
+            values = validate_client_settings(
+                host, port, name, file_port, key, save_path,
+                text_sync_mode=text_mode,
+                file_sync_mode=file_mode,
+                folder_sync_enabled=getattr(manager, "folder_sync_enabled", True),
+                folder_zip_confirm_gb=getattr(manager, "folder_zip_confirm_gb", 10),
+                folder_file_count_confirm=getattr(manager, "folder_file_count_confirm", 3000),
+                file_share_ttl_minutes=getattr(manager, "file_share_ttl_minutes", 30),
+                share_download_limit=getattr(manager, "share_download_limit", 1),
+                folder_confirm_timeout_seconds=getattr(
+                    manager, "folder_confirm_timeout_seconds", 15
+                ),
+                notify_remote_push=getattr(manager, "notify_remote_push", True),
+                update_source=getattr(manager, "update_source", "direct"),
+                update_mirror_prefix=getattr(manager, "update_mirror_prefix", ""),
+                update_proxy=getattr(manager, "update_proxy", ""),
+            )
+        except ValueError as exc:
+            self.toast.emit(f"保存失败：{exc}")
+            return False
+        previous_ttl = getattr(manager, "file_share_ttl_minutes", None)
+        previous_key = getattr(manager, "key", "")
+        if not manager.update_client_config(values):
+            self.toast.emit("配置保存失败，请查看日志")
+            return False
+        if previous_ttl != values["file_share_ttl_minutes"]:
+            manager.apply_file_share_ttl_to_server_config()
+        host_text = values["server_host"]
+        is_local = host_text.strip().lower() in {"127.0.0.1", "localhost", "::1", "[::1]"}
+        server_running = bool(getattr(manager, "server_running", False))
+        if previous_key != values["key"] and (is_local or server_running):
+            manager.apply_key_to_server_config()
+        self._server_host = values["server_host"]
+        self._server_port = values["server_port"]
+        self._local_name = values["local_name"]
+        self._file_server_port = values["file_server_port"]
+        self._key = values["key"]
+        self._save_path = values["save_path"]
+        self._text_mode = values["text_sync_mode"]
+        self._file_mode = values["file_sync_mode"]
+        self._sync_dirty = False
+        self._prepare_pairing()
+        self.changed.emit()
+        self.toast.emit("配置已保存，重启服务后生效")
+        self.refresh()
+        return True
+
+    @Slot(str, str, str, str, str, str, str, str, result=bool)
+    def save_connection(self, host, port, name, file_port, key, save_path,
+                        text_mode, file_mode):
+        return self._persist_settings(
+            host, port, name, file_port, key, save_path, text_mode, file_mode
+        )
+
+    @Slot(result=bool)
+    def save_sync_settings(self):
+        return self._persist_settings(
+            self._server_host, str(self._server_port), self._local_name,
+            str(self._file_server_port), self._key, self._save_path,
+            self._text_mode, self._file_mode,
+        )
 
     # ------------------------------------------------------------------ properties
     def _prop(self, name, getter_type, attr):
@@ -511,6 +591,9 @@ class Backend(QObject):
     serverPort = Property(int, lambda self: self._server_port, notify=changed)
     fileServerPort = Property(int, lambda self: self._file_server_port, notify=changed)
     keyMasked = Property(str, lambda self: self._mask_key(), notify=changed)
+    secret = Property(str, lambda self: self._key, notify=changed)
+    savePath = Property(str, lambda self: self._save_path, notify=changed)
+    syncDirty = Property(bool, lambda self: self._sync_dirty, notify=changed)
     textMode = Property(str, lambda self: self._text_mode, notify=changed)
     fileMode = Property(str, lambda self: self._file_mode, notify=changed)
     serverVersion = Property(str, lambda self: self._server_version, notify=changed)

@@ -81,13 +81,18 @@ Item {
 
             Rectangle {
                 width: parent.width
-                height: 196
+                height: 248
                 radius: 18
                 color: theme.card
                 border.width: 1
                 border.color: theme.border
                 Text { x: 20; y: 18; text: "同步控制"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
-                Text { anchors.right: parent.right; anchors.rightMargin: 20; y: 19; text: "原型预览：点击不会写入配置"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                Text {
+                    anchors.right: parent.right; anchors.rightMargin: 20; y: 19
+                    text: page.backend && page.backend.syncDirty ? "有未保存修改" : "修改后点「保存并应用」，重启客户端生效"
+                    color: page.backend && page.backend.syncDirty ? theme.orange : theme.muted
+                    font.pixelSize: 11; font.family: theme.fontFamily
+                }
                 Column {
                     x: 20
                     y: 54
@@ -107,6 +112,32 @@ Item {
                         current: page.backend ? page.backend.fileMode : "both"
                         modeKind: "file"
                         width: parent.width
+                    }
+                }
+                Row {
+                    x: 20
+                    y: parent.height - 50
+                    width: parent.width - 40
+                    spacing: 12
+                    Text {
+                        width: parent.width - 156
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "同步方向会写入 client_config.json，其余阈值与开关沿用当前配置值。"
+                        color: theme.muted
+                        font.pixelSize: 11
+                        font.family: theme.fontFamily
+                        elide: Text.ElideRight
+                    }
+                    Rectangle {
+                        width: 144
+                        height: 38
+                        radius: 11
+                        gradient: Gradient {
+                            GradientStop { position: 0.0; color: "#3b82f6" }
+                            GradientStop { position: 1.0; color: "#2f6fe8" }
+                        }
+                        Text { anchors.centerIn: parent; text: "保存并应用"; color: "#ffffff"; font.pixelSize: 12; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.backend.save_sync_settings() }
                     }
                 }
             }

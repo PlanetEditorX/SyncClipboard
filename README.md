@@ -89,7 +89,7 @@ python gui/qml_prototype/run.py --demo --theme dark --screenshot out.png
 python gui/qml_prototype/run.py --demo --page timeline --overlay pairing
 ```
 
-原型已包含：总览 / 同步设置 / 设备 / 时间线 / 设置 五个页面，浅色与深色主题切换（跟随系统 / 浅色 / 深色），同步历史搜索与复制，连接诊断弹层，扫码配对二维码弹层。设计稿与效果图在 `docs/ui-prototype/`（`index.html`、`overview-light/dark.png`、`qml-prototype-light/dark.png`）。分支 `feat/qt-quick-ui` 用于验证这条路线。
+原型已包含：总览 / 同步设置 / 设备 / 时间线 / 设置 五个页面，浅色与深色主题切换（跟随系统 / 浅色 / 深色，选择会写入 `gui_state.json`），同步历史搜索与复制，连接诊断弹层，扫码配对二维码弹层；**连接设置与文字/文件同步方向可直接编辑并保存到现有 `client_config.json`**（校验复用 `validate_client_settings`，改共享密钥/存活时间时同步服务端配置）。设计稿与效果图在 `docs/ui-prototype/`（`index.html`、`overview-light/dark.png`、`qml-prototype-light/dark.png`）。分支 `feat/qt-quick-ui` 用于验证这条路线。
 
 ### Docker 部署示例
 

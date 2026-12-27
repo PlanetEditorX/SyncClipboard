@@ -43,7 +43,79 @@ class TestQmlPrototype(unittest.TestCase):
         backend.preview_file_mode("send")
         self.assertEqual(backend.textMode, "receive")
         self.assertEqual(backend.fileMode, "send")
+        self.assertTrue(backend.syncDirty)
         self.assertEqual(len(toasts), 2)
+        self.assertFalse(backend.save_sync_settings())
+
+    def test_save_connection_and_sync_mode_persist_to_config(self):
+        import json
+        from gui.config_manager import ConfigManager
+        from gui.qml_prototype.backend import Backend
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp = Path(temp_dir)
+            state_file = temp / "config" / "gui_state.json"
+            client_file = temp / "config" / "client_config.json"
+            server_file = temp / "config" / "server_config.json"
+            state_file.parent.mkdir(parents=True)
+            state_file.write_text(
+                json.dumps({"server_running": False, "client_running": False}),
+                encoding="utf-8",
+            )
+            client_file.write_text(
+                json.dumps({
+                    "server_host": "192.0.2.10",
+                    "server_port": 8000,
+                    "key": "old-key",
+                    "local_name": "Office-PC",
+                    "file_server_port": 8899,
+                    "save_path": str(temp),
+                }),
+                encoding="utf-8",
+            )
+            server_file.write_text(
+                json.dumps({
+                    "host": "0.0.0.0",
+                    "port": 8000,
+                    "key": "old-key",
+                    "local_name": "Server",
+                }),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(ConfigManager, "STATE_FILE", state_file),
+                patch.object(ConfigManager, "CLIENT_CONFIG", client_file),
+                patch.object(ConfigManager, "SERVER_CONFIG", server_file),
+                patch.object(ConfigManager, "TEXT_LATEST_FILE", temp / "latest" / "text_latest.json"),
+                patch.object(ConfigManager, "FILE_LATEST_FILE", temp / "latest" / "file_latest.json"),
+                patch.object(Backend, "refresh", lambda self: None),
+            ):
+                backend = Backend(demo=False)
+                backend._timer.stop()
+                self.assertTrue(
+                    backend.save_connection(
+                        "192.0.2.20", "8100", "New-PC", "8900",
+                        "new-key", str(temp), "receive", "send",
+                    )
+                )
+                saved = json.loads(client_file.read_text(encoding="utf-8"))
+                self.assertEqual(saved["server_host"], "192.0.2.20")
+                self.assertEqual(saved["server_port"], 8100)
+                self.assertEqual(saved["local_name"], "New-PC")
+                self.assertEqual(saved["text_sync_mode"], "receive")
+                self.assertEqual(saved["file_sync_mode"], "send")
+                self.assertEqual(backend.serverHost, "192.0.2.20")
+                self.assertFalse(backend.syncDirty)
+
+                self.assertFalse(
+                    backend.save_connection(
+                        "192.0.2.20", "70000", "New-PC", "8900",
+                        "new-key", str(temp), "receive", "send",
+                    )
+                )
+                self.assertEqual(
+                    json.loads(client_file.read_text(encoding="utf-8"))["server_port"], 8100
+                )
 
     def test_qml_main_loads_all_pages(self):
         from PySide6.QtCore import QUrl
