@@ -315,6 +315,39 @@ class TestQmlPrototype(unittest.TestCase):
             backend.load_log("server")
         self.assertIn("尚未生成日志文件", backend.logText)
 
+    def test_demo_quick_actions_do_not_touch_system(self):
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        toasts = []
+        backend.toast.connect(toasts.append)
+        backend.fetch_shared_file()
+        backend.open_download_folder()
+        backend.restart_services()
+        backend.open_config_folder()
+        backend.quit_app()
+        self.assertEqual(len(toasts), 5)
+        self.assertTrue(all("演示模式" in message for message in toasts))
+
+    def test_managed_quick_actions_call_tray_manager(self):
+        from types import SimpleNamespace
+        from gui.qml_prototype.backend import Backend
+
+        owner = SimpleNamespace(
+            config=None,
+            get_service_state=lambda: {},
+            restart_services_async=MagicMock(return_value=True),
+            quit_app=MagicMock(),
+            file_handler=MagicMock(),
+        )
+        with patch.object(Backend, "refresh", lambda self: None):
+            backend = Backend(demo=False, manager=owner)
+            backend._timer.stop()
+            backend.restart_services()
+            backend.quit_app()
+        owner.restart_services_async.assert_called_once()
+        owner.quit_app.assert_called_once()
+
     def test_window_loader_creates_qml_window(self):
         from gui.qml_prototype.window import load_qml_window
 

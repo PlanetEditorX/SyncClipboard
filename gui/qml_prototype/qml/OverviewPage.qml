@@ -640,6 +640,61 @@ Item {
                     }
                 }
             }
+
+            Rectangle {
+                width: parent.width
+                height: 104
+                radius: 18
+                color: theme.card
+                border.width: 1
+                border.color: theme.border
+                Text { x: 20; y: 16; text: "快速操作"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
+                Row {
+                    x: 20
+                    y: 46
+                    width: parent.width - 40
+                    height: 40
+                    spacing: 10
+                    Repeater {
+                        model: [
+                            { label: "获取共享文件", action: "fetch", primary: true },
+                            { label: "打开下载目录", action: "downloads_folder", primary: false },
+                            { label: "重启已启用服务", action: "restart", primary: false },
+                            { label: "打开配置目录", action: "config_folder", primary: false },
+                            { label: "查看仓库", action: "repo", primary: false }
+                        ]
+                        Rectangle {
+                            width: (parent.width - 40) / 5
+                            height: 38
+                            radius: 11
+                            color: modelData.primary ? theme.accent : (actionMouse.hovered ? theme.accentSoft : theme.cardAlt)
+                            border.width: modelData.primary ? 0 : 1
+                            border.color: actionMouse.hovered ? theme.accentSoftBorder : theme.border
+                            Text {
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                color: modelData.primary ? (theme.dark ? "#0a1220" : "#ffffff") : theme.text
+                                font.pixelSize: 11
+                                font.weight: modelData.primary ? Font.DemiBold : Font.Normal
+                                font.family: theme.fontFamily
+                            }
+                            MouseArea {
+                                id: actionMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (modelData.action === "fetch") backend.fetch_shared_file()
+                                    else if (modelData.action === "downloads_folder") backend.open_download_folder()
+                                    else if (modelData.action === "restart") backend.restart_services()
+                                    else if (modelData.action === "config_folder") backend.open_config_folder()
+                                    else backend.open_repository()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

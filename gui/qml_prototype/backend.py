@@ -14,7 +14,8 @@ import requests
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
 from common.log_files import DEFAULT_SOURCE, LOG_SOURCES, read_log
-from common.utils import BASE_DIR
+from common.updater import PROJECT_PAGE
+from common.utils import BASE_DIR, open_path, open_url
 from gui.config_manager import ConfigManager
 from gui.main_window import validate_client_settings
 from gui.qt_doctor import run_diagnostics
@@ -695,6 +696,80 @@ class Backend(QObject):
     def _deferred_service_sync(self):
         self._update_service_state()
         self.changed.emit()
+
+    def _requires_manager(self, message="需要从托盘打开新版界面才能执行此操作"):
+        if self._manager_arg is None or self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作" if self.demo else message)
+            return None
+        return self._manager_arg
+
+    @Slot()
+    def fetch_shared_file(self):
+        manager = self._requires_manager()
+        if manager is None:
+            return
+        handler = getattr(manager, "file_handler", None)
+        if handler is None:
+            self.toast.emit("文件处理器未就绪")
+            return
+        threading.Thread(
+            target=handler.fetch_file_with_progress,
+            name="qml-fetch-shared-file",
+            daemon=True,
+        ).start()
+        self.toast.emit("正在获取共享文件…")
+
+    @Slot()
+    def open_download_folder(self):
+        if self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作")
+            return
+        path = Path(self._save_path or getattr(self._manager, "save_path", "") or BASE_DIR)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.toast.emit(f"无法创建下载目录：{exc}")
+            return
+        ok, error = open_path(path, is_directory=True)
+        if not ok:
+            self.toast.emit(f"无法打开下载目录：{error}")
+
+    @Slot()
+    def restart_services(self):
+        manager = self._requires_manager()
+        if manager is None:
+            return
+        accepted = manager.restart_services_async()
+        self.toast.emit("正在重启已启用服务" if accepted else "服务正忙，请稍后再试")
+        QTimer.singleShot(900, self._deferred_service_sync)
+
+    @Slot()
+    def open_config_folder(self):
+        if self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作")
+            return
+        config_dir = Path(BASE_DIR) / "config"
+        try:
+            config_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self.toast.emit(f"无法创建配置目录：{exc}")
+            return
+        ok, error = open_path(config_dir, is_directory=True)
+        if not ok:
+            self.toast.emit(f"无法打开配置目录：{error}")
+
+    @Slot()
+    def quit_app(self):
+        manager = self._requires_manager()
+        if manager is None:
+            return
+        manager.quit_app()
+
+    @Slot()
+    def open_repository(self):
+        ok, error = open_url(PROJECT_PAGE)
+        if not ok:
+            self.toast.emit(f"无法打开浏览器：{error}")
 
     # ------------------------------------------------------------------ clients
     def _api_base(self):
