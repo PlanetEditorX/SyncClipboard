@@ -3,10 +3,12 @@ import QtQuick.Window
 
 Window {
     id: root
-    width: 1280
-    height: 860
-    minimumWidth: 1060
-    minimumHeight: 680
+    readonly property real availableWidth: Screen.desktopAvailableWidth > 0 ? Screen.desktopAvailableWidth : 1280
+    readonly property real availableHeight: Screen.desktopAvailableHeight > 0 ? Screen.desktopAvailableHeight : 860
+    width: Math.min(1280, availableWidth)
+    height: Math.min(860, availableHeight)
+    minimumWidth: Math.min(960, availableWidth)
+    minimumHeight: Math.min(620, availableHeight)
     visible: false
     title: "SyncClipboard"
     color: theme.bg

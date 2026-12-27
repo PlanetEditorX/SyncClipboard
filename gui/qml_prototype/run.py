@@ -70,6 +70,9 @@ def main(argv=None):
         return 1
 
     window = engine.rootObjects()[0]
+    from gui.qml_prototype.window import fit_window_to_screen
+
+    fit_window_to_screen(window)
     if args.page:
         window.setProperty("activePage", args.page)
     if args.overlay == "pairing":

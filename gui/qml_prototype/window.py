@@ -44,7 +44,29 @@ def load_qml_window(manager=None, demo=False, theme=None):
     engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
     roots = engine.rootObjects()
     window = roots[0] if roots else None
+    fit_window_to_screen(window)
     return engine, backend, window
+
+
+def fit_window_to_screen(window, max_width=1280, max_height=860):
+    """按屏幕可用逻辑像素收敛初始窗口尺寸，高 DPI 下也不超出屏幕。"""
+    if window is None:
+        return
+    from PySide6.QtGui import QGuiApplication
+
+    screen = QGuiApplication.primaryScreen()
+    if screen is None:
+        return
+    available = screen.availableGeometry()
+    # 预留 Windows 标题栏与边框占用的逻辑像素，避免窗口底部被屏幕裁掉
+    usable_width = max(640, available.width() - 16)
+    usable_height = max(480, available.height() - 44)
+    width = min(max_width, usable_width)
+    height = min(max_height, usable_height)
+    window.setWidth(width)
+    window.setHeight(height)
+    window.setX(available.x() + max(0, (available.width() - width) // 2))
+    window.setY(available.y() + max(0, (available.height() - height) // 2))
 
 
 class QmlMainWindow:

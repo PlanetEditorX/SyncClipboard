@@ -506,13 +506,15 @@ class Backend(QObject):
                 payload["online"] = True
         except requests.RequestException:
             pass
+        if not payload["serverAlive"]:
+            payload["statusText"] = "未连接"
         try:
             diag = requests.get(
                 f"{base}/diagnostics",
                 headers={"key": self._key},
                 timeout=REQUEST_TIMEOUT,
-            )
-            if diag.status_code == 200:
+            ) if payload["serverAlive"] else None
+            if diag is not None and diag.status_code == 200:
                 data = diag.json()
                 server = data.get("server") or {}
                 payload["online"] = True
@@ -525,7 +527,7 @@ class Backend(QObject):
                     payload["latestSummary"] = (
                         f"来自 {latest.get('source') or '未知'} · {latest.get('length', 0)} 字"
                     )
-            elif diag.status_code == 403:
+            elif diag is not None and diag.status_code == 403:
                 payload["statusText"] = "密钥不匹配"
         except requests.RequestException:
             pass
@@ -535,8 +537,8 @@ class Backend(QObject):
                 headers={"key": self._key},
                 params={"limit": 30},
                 timeout=REQUEST_TIMEOUT,
-            )
-            if history_resp.status_code == 200:
+            ) if payload["serverAlive"] else None
+            if history_resp is not None and history_resp.status_code == 200:
                 data = history_resp.json()
                 if isinstance(data, dict) and data.get("status") == "ok":
                     payload["history"] = [
@@ -553,8 +555,8 @@ class Backend(QObject):
                 headers={"key": self._key},
                 params={"probe": 1},
                 timeout=REQUEST_TIMEOUT,
-            )
-            if clients_resp.status_code == 200:
+            ) if payload["serverAlive"] else None
+            if clients_resp is not None and clients_resp.status_code == 200:
                 data = clients_resp.json()
                 if isinstance(data, dict):
                     payload["devices"] = [
