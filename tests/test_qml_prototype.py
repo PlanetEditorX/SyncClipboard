@@ -129,11 +129,35 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertTrue(engine.rootObjects(), "Main.qml 加载失败")
         window = engine.rootObjects()[0]
         window.setProperty("visible", False)
-        for page in ("overview", "sync", "devices", "timeline", "settings"):
+        for page in ("overview", "sync", "devices", "timeline", "logs", "settings"):
             window.setProperty("activePage", page)
             self.assertEqual(window.property("activePage"), page)
         self.app.processEvents()
         window.close()
+
+    def test_load_log_reads_requested_source(self):
+        from types import SimpleNamespace
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        snapshot = SimpleNamespace(
+            ok=True, text="line one\nline two", title="客户端日志",
+            line_count=2, path=Path("client.log"), truncated=False,
+        )
+        with patch("gui.qml_prototype.backend.read_log", return_value=snapshot) as reader:
+            backend.load_log("client")
+        reader.assert_called_once_with("client")
+        self.assertEqual(backend.logSource, "client")
+        self.assertIn("line one", backend.logText)
+        self.assertIn("2 行", backend.logSummary)
+
+        failure = SimpleNamespace(
+            ok=False, error="尚未生成日志文件：server.log", text="",
+            title="服务日志", line_count=0, path=Path("server.log"), truncated=False,
+        )
+        with patch("gui.qml_prototype.backend.read_log", return_value=failure):
+            backend.load_log("server")
+        self.assertIn("尚未生成日志文件", backend.logText)
 
     def test_copy_text_updates_clipboard(self):
         from PySide6.QtGui import QGuiApplication

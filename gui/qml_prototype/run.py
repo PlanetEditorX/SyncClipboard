@@ -24,7 +24,7 @@ def parse_args(argv=None):
     parser.add_argument("--theme", choices=["light", "dark"], help="覆盖主题（原型预览用）")
     parser.add_argument(
         "--page",
-        choices=["overview", "sync", "devices", "timeline", "settings"],
+        choices=["overview", "sync", "devices", "timeline", "logs", "settings"],
         help="启动后打开指定页面（便于预览/截图）",
     )
     parser.add_argument("--overlay", choices=["doctor", "pairing"], help="启动后打开指定弹层")

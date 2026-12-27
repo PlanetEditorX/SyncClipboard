@@ -13,6 +13,7 @@ from pathlib import Path
 import requests
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
+from common.log_files import DEFAULT_SOURCE, LOG_SOURCES, read_log
 from common.utils import BASE_DIR
 from gui.config_manager import ConfigManager
 from gui.main_window import validate_client_settings
@@ -191,6 +192,9 @@ class Backend(QObject):
         self._doctor_summary = ""
         self._pair_link = ""
         self._qr_source = ""
+        self._log_source = DEFAULT_SOURCE
+        self._log_text = ""
+        self._log_summary = "选择日志来源后读取；界面启动时不会主动读日志文件"
 
         self._load_config()
         if self.demo:
@@ -461,6 +465,31 @@ class Backend(QObject):
         self._doctor_summary = "全部检查通过" if failed == 0 else f"{failed} 项异常"
         self.changed.emit()
 
+    # ------------------------------------------------------------------ logs
+    @Slot(str)
+    def load_log(self, source="server"):
+        source = str(source or DEFAULT_SOURCE)
+        if source not in LOG_SOURCES:
+            source = DEFAULT_SOURCE
+        snapshot = read_log(source)
+        self._log_source = source
+        if not snapshot.ok:
+            self._log_text = snapshot.error
+            self._log_summary = snapshot.error
+        elif not snapshot.text.strip():
+            self._log_text = "（日志文件为空）"
+            self._log_summary = (
+                f"{snapshot.title} · 0 行 · {snapshot.path.name}"
+                + ("（内容过大，仅显示末尾）" if snapshot.truncated else "")
+            )
+        else:
+            self._log_text = snapshot.text
+            self._log_summary = (
+                f"{snapshot.title} · {snapshot.line_count} 行 · {snapshot.path.name}"
+                + ("（内容过大，仅显示末尾）" if snapshot.truncated else "")
+            )
+        self.changed.emit()
+
     # ------------------------------------------------------------------ actions
     @Slot(str)
     def copy_text(self, text):
@@ -604,6 +633,9 @@ class Backend(QObject):
     doctorItems = Property("QVariantList", lambda self: self._doctor_items, notify=changed)
     doctorSummary = Property(str, lambda self: self._doctor_summary, notify=changed)
     doctorRunning = Property(bool, lambda self: self._doctor_running, notify=changed)
+    logSource = Property(str, lambda self: self._log_source, notify=changed)
+    logText = Property(str, lambda self: self._log_text, notify=changed)
+    logSummary = Property(str, lambda self: self._log_summary, notify=changed)
 
     def _mask_key(self):
         if not self._key:

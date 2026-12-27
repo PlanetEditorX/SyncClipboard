@@ -20,6 +20,7 @@ Window {
         if (activePage === "sync") return "同步设置"
         if (activePage === "devices") return "设备"
         if (activePage === "timeline") return "时间线"
+        if (activePage === "logs") return "运行日志"
         if (activePage === "settings") return "设置"
         return "总览"
     }
@@ -87,6 +88,12 @@ Window {
                     theme: theme
                     backend: root.appBackend
                     visible: root.activePage === "timeline"
+                }
+                LogsPage {
+                    anchors.fill: parent
+                    theme: theme
+                    backend: root.appBackend
+                    visible: root.activePage === "logs"
                 }
                 SettingsPage {
                     anchors.fill: parent

@@ -181,6 +181,7 @@ Rectangle {
             badge: sidebar.backend && sidebar.backend.devices.length > 0 ? String(sidebar.backend.devices.length) : ""
         }
         SideNav { label: "时间线"; glyph: "◷"; pageKey: "timeline"; active: sidebar.activePage === "timeline" }
+        SideNav { label: "运行日志"; glyph: "▤"; pageKey: "logs"; active: sidebar.activePage === "logs" }
         SideNav { label: "设置"; glyph: "⚙"; pageKey: "settings"; active: sidebar.activePage === "settings" }
         Item { width: 1; height: 6 }
         Text {
