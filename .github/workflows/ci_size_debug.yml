@@ -1,0 +1,49 @@
+﻿name: CI Size Debug
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Build and report size
+        shell: pwsh
+        run: |
+          python release/build.py *> build.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Get-Content build.log -Tail 30 | ForEach-Object { Write-Host "::error::$_" }
+            exit $code
+          }
+          $root = "release/dist/SyncClipboard"
+          $size = (Get-ChildItem -Recurse -File $root | Measure-Object -Property Length -Sum).Sum
+          $lines = @("TOTAL_MB=$([math]::Round($size/1MB,2))")
+          $lines += "TOP_DIRS:"
+          Get-ChildItem "$root/_internal" -Directory | ForEach-Object {
+            $s = (Get-ChildItem -Recurse -File $_.FullName | Measure-Object -Property Length -Sum).Sum
+            $lines += ("  {0} {1:N2}MB" -f $_.Name, ($s/1MB))
+          }
+          $lines += "LARGEST_FILES:"
+          Get-ChildItem -Recurse -File "$root/_internal" | Sort-Object Length -Descending | Select-Object -First 25 | ForEach-Object {
+            $rel = $_.FullName.Substring((Resolve-Path "$root/_internal").Path.Length + 1)
+            $lines += ("  {0:N2}MB {1}" -f ($_.Length/1MB), $rel)
+          }
+          $lines += "PRUNE:"
+          Get-Content build.log | Select-String -Pattern "PRUNE" | Select-Object -Last 8 | ForEach-Object { $lines += ($_.Line.Trim()) }
+          $msg = ($lines -join '%0A')
+          Write-Host "::error::$msg"
