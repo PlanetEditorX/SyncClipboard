@@ -196,6 +196,40 @@ class TestQmlPrototype(unittest.TestCase):
         self.app.processEvents()
         window.close()
 
+    def test_command_palette_searches_and_navigates(self):
+        from PySide6.QtCore import Q_ARG, QMetaObject, QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        engine = QQmlApplicationEngine()
+        engine.rootContext().setContextProperty("syncBackend", backend)
+        engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
+        self.assertTrue(engine.rootObjects(), "Main.qml 加载失败")
+        window = engine.rootObjects()[0]
+        window.setProperty("visible", False)
+        QMetaObject.invokeMethod(window, "openCommandPalette")
+        self.app.processEvents()
+        self.assertTrue(window.property("commandOpen"))
+        self.assertGreater(window.property("commandResultCount"), 0)
+
+        QMetaObject.invokeMethod(window, "setCommandQuery", Q_ARG("QVariant", "时间线"))
+        self.app.processEvents()
+        self.assertEqual(window.property("commandResultCount"), 1)
+        QMetaObject.invokeMethod(window, "runCommandAt", Q_ARG("QVariant", 0))
+        self.app.processEvents()
+        self.assertEqual(window.property("activePage"), "timeline")
+        self.assertFalse(window.property("commandOpen"))
+
+        QMetaObject.invokeMethod(window, "setCommandQuery", Q_ARG("QVariant", "设计稿"))
+        self.app.processEvents()
+        self.assertGreaterEqual(window.property("commandResultCount"), 1)
+
+        QMetaObject.invokeMethod(window, "setCommandQuery", Q_ARG("QVariant", "不存在的关键字xyz"))
+        self.app.processEvents()
+        self.assertEqual(window.property("commandResultCount"), 0)
+        window.close()
+
     def test_demo_client_actions_do_not_call_server(self):
         from gui.qml_prototype.backend import Backend
 
@@ -290,6 +324,98 @@ class TestQmlPrototype(unittest.TestCase):
                 )
                 owner.restart_client_async.assert_called_once()
                 self.assertTrue(any("重启客户端" in message for message in toasts))
+
+    def test_history_query_uses_server_search_and_pagination(self):
+        import time
+        import requests
+        from gui.qml_prototype.backend import HISTORY_PAGE_SIZE, Backend
+
+        backend = Backend(demo=True)
+        backend.query_history("设计稿", "", 0)
+        self.assertEqual(backend.historyResultsTotal, 1)
+        self.assertEqual(len(backend.historyResults), 1)
+        self.assertIn("设计稿", backend.historyResults[0]["preview"])
+        self.assertFalse(backend.historyResultsLoading)
+        self.assertEqual(backend.historyError, "")
+
+        backend.query_history("", "file", 0)
+        self.assertEqual(backend.historyResultsTotal, 2)
+        self.assertTrue(all(item["type"] == "file" for item in backend.historyResults))
+
+        backend.query_history("不存在的关键字xyz", "", 0)
+        self.assertEqual(backend.historyResultsTotal, 0)
+        self.assertEqual(len(backend.historyResults), 0)
+
+        backend.demo = False
+        backend._server_host = "127.0.0.1"
+        backend._server_port = 8000
+        backend._key = "secret"
+
+        def make_response(total, names):
+            response = MagicMock(status_code=200)
+            response.json.return_value = {
+                "status": "ok",
+                "total": total,
+                "items": [
+                    {
+                        "id": name,
+                        "type": "text",
+                        "content": name,
+                        "source": "PC",
+                        "timestamp": "2026-12-27T10:00:00",
+                    }
+                    for name in names
+                ],
+            }
+            return response
+
+        responses = [
+            make_response(120, ["第一页 A", "第一页 B"]),
+            make_response(120, ["第二页 C"]),
+        ]
+        with patch(
+            "gui.qml_prototype.backend.requests.get", side_effect=responses
+        ) as getter:
+            backend.query_history("周报", "text", 0)
+            deadline = time.time() + 3
+            while backend.historyResultsLoading and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.02)
+            self.app.processEvents()
+            self.assertEqual(backend.historyResultsTotal, 120)
+            self.assertEqual(len(backend.historyResults), 2)
+            kwargs = getter.call_args_list[0][1]
+            self.assertEqual(kwargs["headers"]["key"], "secret")
+            self.assertEqual(
+                kwargs["params"],
+                {"q": "周报", "type": "text", "limit": HISTORY_PAGE_SIZE, "offset": 0},
+            )
+
+            backend.query_history("周报", "text", 2)
+            deadline = time.time() + 3
+            while backend.historyResultsLoading and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.02)
+            self.app.processEvents()
+            self.assertEqual(len(backend.historyResults), 3)
+            self.assertEqual(backend.historyResultsTotal, 120)
+            self.assertEqual(backend.historyResults[2]["preview"], "第二页 C")
+            kwargs = getter.call_args_list[1][1]
+            self.assertEqual(kwargs["params"]["offset"], 2)
+
+        with patch(
+            "gui.qml_prototype.backend.requests.get",
+            side_effect=requests.RequestException("offline"),
+        ):
+            backend.query_history("", "", 0)
+            deadline = time.time() + 3
+            while backend.historyResultsLoading and time.time() < deadline:
+                self.app.processEvents()
+                time.sleep(0.02)
+            self.app.processEvents()
+        self.assertFalse(backend.historyResultsLoading)
+        self.assertIn("offline", backend.historyError)
+        self.assertEqual(backend.historyResults, [])
 
     def test_load_log_reads_requested_source(self):
         from types import SimpleNamespace
@@ -449,6 +575,136 @@ class TestQmlPrototype(unittest.TestCase):
             backend.quit_app()
         owner.restart_services_async.assert_called_once()
         owner.quit_app.assert_called_once()
+
+    def test_log_copy_and_settings_validation_and_path_picker(self):
+        from PySide6.QtGui import QGuiApplication
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        toasts = []
+        backend.toast.connect(toasts.append)
+        backend._log_text = "line one\nline two"
+        clip = QGuiApplication.clipboard()
+        if clip is not None:
+            backend.copy_log()
+            self.assertEqual(clip.text(), "line one\nline two")
+            self.assertIn("2 行", toasts[-1])
+        backend._log_text = ""
+        backend.copy_log()
+        self.assertIn("没有可复制", toasts[-1])
+
+        problem = backend.validate_connection_fields(
+            "127.0.0.1", "70000", "PC", "8899", "key", "D:/Downloads"
+        )
+        self.assertIn("服务器端口", problem)
+        self.assertEqual(
+            backend.validate_connection_fields(
+                "127.0.0.1", "8000", "PC", "8899", "key", "D:/Downloads"
+            ),
+            "",
+        )
+        problem = backend.validate_update_source_fields(
+            "manual", "", "socks5://127.0.0.1:1080"
+        )
+        self.assertIn("SOCKS5", problem)
+        self.assertEqual(backend.validate_update_source_fields("direct", "", ""), "")
+
+        self.assertEqual(backend.choose_save_path(), "")
+        self.assertIn("演示模式", toasts[-1])
+        backend.demo = False
+        with patch(
+            "PySide6.QtWidgets.QFileDialog.getExistingDirectory",
+            return_value="D:/Picked",
+        ) as picker:
+            self.assertEqual(backend.choose_save_path(), "D:/Picked")
+        picker.assert_called_once()
+
+    def test_system_color_scheme_listener_updates_dark(self):
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        backend._appearance_mode = "System"
+        backend._dark = False
+        changes = []
+        backend.changed.connect(lambda: changes.append(backend.dark))
+        with patch("gui.qml_prototype.backend.system_prefers_dark", return_value=True):
+            backend._on_system_color_scheme_changed()
+        self.assertTrue(backend.dark)
+        self.assertEqual(changes, [True])
+        with patch("gui.qml_prototype.backend.system_prefers_dark", return_value=True):
+            backend._on_system_color_scheme_changed()
+        self.assertEqual(changes, [True])
+        backend._appearance_mode = "Dark"
+        with patch("gui.qml_prototype.backend.system_prefers_dark", return_value=False):
+            backend._on_system_color_scheme_changed()
+        self.assertTrue(backend.dark)
+        self.assertEqual(changes, [True])
+
+    def test_window_geometry_persists_in_gui_state(self):
+        import json
+        from types import SimpleNamespace
+        from gui.config_manager import ConfigManager
+        from gui.qml_prototype.window import (
+            load_window_geometry,
+            save_window_geometry,
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_file = Path(temp_dir) / "config" / "gui_state.json"
+            state_file.parent.mkdir(parents=True)
+            state_file.write_text(
+                json.dumps({"server_running": True, "appearance_mode": "Dark"}),
+                encoding="utf-8",
+            )
+            fake_window = SimpleNamespace(
+                width=lambda: 1100,
+                height=lambda: 720,
+                x=lambda: 40,
+                y=lambda: 60,
+            )
+            with patch.object(ConfigManager, "STATE_FILE", state_file):
+                self.assertIsNone(load_window_geometry())
+                self.assertTrue(save_window_geometry(fake_window))
+                geometry = load_window_geometry()
+                self.assertEqual(
+                    geometry,
+                    {"x": 40, "y": 60, "width": 1100, "height": 720},
+                )
+                saved = json.loads(state_file.read_text(encoding="utf-8"))
+                self.assertTrue(saved["server_running"])
+                self.assertEqual(saved["appearance_mode"], "Dark")
+                self.assertIn("qml_window_geometry", saved)
+            with patch.object(ConfigManager, "STATE_FILE", state_file):
+                state_file.write_text(
+                    json.dumps({"qml_window_geometry": {"x": 0, "y": 0, "width": 10, "height": 10}}),
+                    encoding="utf-8",
+                )
+                self.assertIsNone(load_window_geometry())
+
+    def test_responsive_properties_follow_window_width(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtQml import QQmlApplicationEngine
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        engine = QQmlApplicationEngine()
+        engine.rootContext().setContextProperty("syncBackend", backend)
+        engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
+        self.assertTrue(engine.rootObjects(), "Main.qml 加载失败")
+        window = engine.rootObjects()[0]
+        window.setProperty("visible", False)
+        window.setWidth(1200)
+        self.app.processEvents()
+        self.assertTrue(window.property("compactMode"))
+        self.assertTrue(window.property("singleColumn"))
+        window.setWidth(1360)
+        self.app.processEvents()
+        self.assertFalse(window.property("compactMode"))
+        self.assertFalse(window.property("singleColumn"))
+        window.setProperty("sidebarCollapsed", True)
+        self.app.processEvents()
+        self.assertTrue(window.property("sidebarCollapsed"))
+        window.close()
 
     def test_window_loader_creates_qml_window(self):
         from gui.qml_prototype.window import load_qml_window

@@ -7,20 +7,42 @@ Item {
     property string searchText: ""
     property string kindFilter: ""
 
-    property var filteredItems: {
-        var list = backend ? backend.historyItems : []
-        var keyword = searchText.trim().toLowerCase()
-        var out = []
-        for (var i = 0; i < list.length; i++) {
-            var item = list[i]
-            if (kindFilter.length > 0 && item.type !== kindFilter) continue
-            if (keyword.length > 0) {
-                var haystack = (item.preview + " " + item.source + " " + item.content).toLowerCase()
-                if (haystack.indexOf(keyword) < 0) continue
-            }
-            out.push(item)
+    property var items: backend ? backend.historyResults : []
+    property int total: backend ? backend.historyResultsTotal : 0
+    property bool loading: backend ? backend.historyResultsLoading : false
+    property string queryError: backend ? backend.historyError : ""
+
+    function reload() {
+        if (!backend) return
+        backend.query_history(searchText, kindFilter, 0)
+    }
+
+    function loadMore() {
+        if (!backend || loading || items.length >= total) return
+        backend.query_history(searchText, kindFilter, items.length)
+    }
+
+    onVisibleChanged: {
+        if (visible) {
+            searchDebounce.stop()
+            reload()
         }
-        return out
+    }
+    onSearchTextChanged: {
+        if (visible) searchDebounce.restart()
+    }
+    onKindFilterChanged: {
+        if (visible) searchDebounce.restart()
+    }
+    Component.onCompleted: {
+        if (visible) reload()
+    }
+
+    Timer {
+        id: searchDebounce
+        interval: 280
+        repeat: false
+        onTriggered: page.reload()
     }
 
     Flickable {
@@ -127,7 +149,9 @@ Item {
                 Text {
                     x: 16
                     anchors.verticalCenter: parent.verticalCenter
-                    text: "同步时间线 · 共 " + page.filteredItems.length + " 条 · 双击或单击一行即可复制内容"
+                    text: "同步时间线 · 共 " + page.total + " 条 · 已显示 " + page.items.length
+                          + (page.loading ? " · 查询中…" : "")
+                          + " · 单击一行即可复制内容"
                     color: theme.muted
                     font.pixelSize: 12
                     font.family: theme.fontFamily
@@ -180,7 +204,7 @@ Item {
                     width: parent.width - 20
                     spacing: 2
                     Repeater {
-                        model: page.filteredItems
+                        model: page.items
                         Rectangle {
                             width: itemColumn.width
                             height: 64
@@ -251,16 +275,52 @@ Item {
                         }
                     }
                     Text {
-                        visible: page.filteredItems.length === 0
+                        visible: page.items.length === 0
                         width: itemColumn.width
                         height: 110
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
-                        text: page.backend && page.backend.online ? "没有匹配的同步记录" : "服务端未连接；启动服务端并复制一次文字后会出现在这里"
-                        color: theme.muted
+                        text: page.loading
+                              ? "正在查询同步历史…"
+                              : (page.queryError.length > 0
+                                 ? "查询失败：" + page.queryError
+                                 : (page.searchText.length > 0 || page.kindFilter.length > 0
+                                    ? "没有匹配的同步记录"
+                                    : (page.backend && page.backend.online
+                                       ? "暂无同步记录；复制一次文字或共享文件后会出现在这里"
+                                       : "服务端未连接；启动服务端并复制一次文字后会出现在这里")))
+                        color: page.queryError.length > 0 && !page.loading ? theme.orange : theme.muted
                         font.pixelSize: 12
                         font.family: theme.fontFamily
                         wrapMode: Text.WordWrap
+                    }
+                    Rectangle {
+                        visible: page.items.length > 0 && page.items.length < page.total
+                        width: itemColumn.width
+                        height: 48
+                        radius: 12
+                        color: moreMouse.hovered ? theme.cardAlt : "transparent"
+                        border.width: 1
+                        border.color: theme.border
+                        opacity: page.loading ? 0.6 : 1.0
+                        Text {
+                            anchors.centerIn: parent
+                            text: page.loading
+                                  ? "正在加载…"
+                                  : "加载更多（已显示 " + page.items.length + " / " + page.total + "）"
+                            color: theme.accentStrong
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            font.family: theme.fontFamily
+                        }
+                        MouseArea {
+                            id: moreMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: !page.loading
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: page.loadMore()
+                        }
                     }
                 }
             }

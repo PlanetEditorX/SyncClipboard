@@ -40,6 +40,8 @@ from gui.qt_theme import system_prefers_dark
 
 REQUEST_TIMEOUT = (1.2, 3)
 POLL_INTERVAL_MS = 5000
+HISTORY_PAGE_SIZE = 50
+HISTORY_MAX_RECORDS = 500
 
 DEMO_HISTORY = [
     {
@@ -272,6 +274,7 @@ class Backend(QObject):
     _updateResult = Signal(str)
     _updateFlowResult = Signal(str)
     _updateProgress = Signal(int)
+    _historyResult = Signal(str)
 
     def __init__(self, demo=False, manager=None):
         super().__init__()
@@ -320,6 +323,11 @@ class Backend(QObject):
         self._file_alive = False
         self._history_items = []
         self._history_count = 0
+        self._history_query_items = []
+        self._history_query_total = 0
+        self._history_query_loading = False
+        self._history_error = ""
+        self._history_token = 0
         self._devices = []
         self._outbox_count = 0
         self._server_version = ""
@@ -369,6 +377,7 @@ class Backend(QObject):
         self._updateResult.connect(self._apply_update_result)
         self._updateFlowResult.connect(self._apply_update_flow)
         self._updateProgress.connect(self._apply_update_progress)
+        self._historyResult.connect(self._apply_history_result)
 
         if self.demo:
             self._apply_demo()
@@ -381,6 +390,39 @@ class Backend(QObject):
         self._timer.timeout.connect(self.refresh)
         if not self.demo:
             self._timer.start()
+        self._connect_system_color_scheme()
+
+    # ------------------------------------------------------------------ theme
+    def _connect_system_color_scheme(self):
+        try:
+            from PySide6.QtGui import QGuiApplication
+
+            if QGuiApplication.instance() is None:
+                return
+            hints = QGuiApplication.styleHints()
+            signal = getattr(hints, "colorSchemeChanged", None)
+            if signal is not None:
+                signal.connect(self._on_system_color_scheme_changed)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_system_color_scheme_changed(self, scheme=None):
+        if self._appearance_mode != "System":
+            return
+        dark = system_prefers_dark()
+        if scheme is not None:
+            try:
+                from PySide6.QtCore import Qt
+
+                if scheme == Qt.ColorScheme.Dark:
+                    dark = True
+                elif scheme == Qt.ColorScheme.Light:
+                    dark = False
+            except Exception:  # noqa: BLE001
+                pass
+        if dark != self._dark:
+            self._dark = dark
+            self.changed.emit()
 
     # ------------------------------------------------------------------ config
     def _load_config(self):
@@ -880,8 +922,132 @@ class Backend(QObject):
         if resp.status_code != 200:
             self.toast.emit(f"清空历史失败：HTTP {resp.status_code}")
             return
+        self._history_query_items = []
+        self._history_query_total = 0
+        self._history_error = ""
+        self._history_token += 1
+        self._history_query_loading = False
+        self.changed.emit()
         self.toast.emit("已清空同步历史")
         self.refresh()
+
+    # ------------------------------------------------------------------ history query
+    @Slot(str, str, int)
+    def query_history(self, query="", kind="", offset=0):
+        query = str(query or "").strip()
+        kind = str(kind or "").strip()
+        try:
+            offset = max(0, int(offset))
+        except (TypeError, ValueError):
+            offset = 0
+        offset = min(offset, HISTORY_MAX_RECORDS)
+        self._history_token += 1
+        token = self._history_token
+        self._history_query_loading = True
+        self._history_error = ""
+        self.changed.emit()
+        if self.demo:
+            self._history_demo_result(token, query, kind, offset)
+            return
+        threading.Thread(
+            target=self._history_worker,
+            args=(query, kind, offset, token),
+            name="qml-history-query",
+            daemon=True,
+        ).start()
+
+    def _history_demo_result(self, token, query, kind, offset):
+        keyword = query.lower()
+        wanted_kind = kind.lower()
+        matched = []
+        for item in self._history_items:
+            if wanted_kind and str(item.get("type", "")).lower() != wanted_kind:
+                continue
+            if keyword:
+                haystack = " ".join(
+                    str(item.get(field, ""))
+                    for field in ("preview", "source", "content", "meta")
+                ).lower()
+                if keyword not in haystack:
+                    continue
+            matched.append(item)
+        page = matched[offset:offset + HISTORY_PAGE_SIZE]
+        self._apply_history_result(json.dumps({
+            "token": token,
+            "offset": offset,
+            "total": len(matched),
+            "items": page,
+            "error": "",
+        }, ensure_ascii=False))
+
+    def _history_worker(self, query, kind, offset, token):
+        payload = {
+            "token": token,
+            "offset": offset,
+            "total": 0,
+            "items": [],
+            "error": "",
+        }
+        try:
+            resp = requests.get(
+                f"{self._api_base()}/history",
+                headers={"key": self._key},
+                params={
+                    "q": query,
+                    "type": kind,
+                    "limit": HISTORY_PAGE_SIZE,
+                    "offset": offset,
+                },
+                timeout=REQUEST_TIMEOUT,
+            )
+            if resp.status_code == 403:
+                payload["error"] = "密钥不匹配"
+            elif resp.status_code != 200:
+                payload["error"] = f"服务端返回 HTTP {resp.status_code}"
+            else:
+                data = resp.json()
+                if not isinstance(data, dict) or data.get("status") != "ok":
+                    payload["error"] = "响应格式异常"
+                else:
+                    payload["total"] = int(data.get("total") or 0)
+                    payload["items"] = [
+                        _normalize_history(entry)
+                        for entry in (data.get("items") or [])
+                        if isinstance(entry, dict)
+                    ]
+        except requests.RequestException as exc:
+            payload["error"] = f"无法连接服务端：{exc}"
+        except (TypeError, ValueError):
+            payload["error"] = "响应解析失败"
+        self._historyResult.emit(json.dumps(payload, ensure_ascii=False))
+
+    @Slot(str)
+    def _apply_history_result(self, raw):
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        if int(data.get("token") or 0) != self._history_token:
+            return
+        self._history_query_loading = False
+        error = str(data.get("error") or "")
+        offset = int(data.get("offset") or 0)
+        if error:
+            self._history_error = error
+            if offset == 0:
+                self._history_query_items = []
+                self._history_query_total = 0
+            self.changed.emit()
+            return
+        items = data.get("items") or []
+        if offset == 0:
+            self._history_query_items = items
+        else:
+            self._history_query_items = list(self._history_query_items) + items
+        self._history_query_total = int(
+            data.get("total") or len(self._history_query_items)
+        )
+        self.changed.emit()
 
     # ------------------------------------------------------------------ updates
     @Slot()
@@ -1202,6 +1368,62 @@ class Backend(QObject):
             )
         self.changed.emit()
 
+    @Slot()
+    def copy_log(self):
+        from PySide6.QtGui import QGuiApplication
+
+        text = self._log_text or ""
+        if not text.strip():
+            self.toast.emit("当前没有可复制的日志")
+            return
+        clip = QGuiApplication.clipboard()
+        if clip is None:
+            self.toast.emit("当前环境无法访问剪贴板")
+            return
+        clip.setText(text)
+        self.toast.emit(f"已复制全部日志（{len(text.splitlines())} 行）")
+
+    # ------------------------------------------------------------------ validation
+    @Slot(str, str, str, str, str, str, result=str)
+    def validate_connection_fields(self, host, port, name, file_port, key, save_path):
+        try:
+            validate_client_settings(
+                host, port, name, file_port, key, save_path,
+                text_sync_mode=self._text_mode,
+                file_sync_mode=self._file_mode,
+            )
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    @Slot(str, str, str, result=str)
+    def validate_update_source_fields(self, mode, mirror_prefix, proxy):
+        try:
+            validate_client_settings(
+                self._server_host, str(self._server_port), self._local_name,
+                str(self._file_server_port), self._key, self._save_path,
+                update_source=mode, update_mirror_prefix=mirror_prefix,
+                update_proxy=proxy,
+            )
+        except ValueError as exc:
+            return str(exc)
+        return ""
+
+    @Slot(result=str)
+    def choose_save_path(self):
+        if self.demo:
+            self.toast.emit("演示模式：不打开目录选择器")
+            return ""
+        from PySide6.QtWidgets import QFileDialog
+
+        start = self._save_path or str(Path.home())
+        try:
+            path = QFileDialog.getExistingDirectory(None, "选择文件保存目录", start)
+        except Exception as exc:  # noqa: BLE001
+            self.toast.emit(f"无法打开目录选择器：{exc}")
+            return ""
+        return str(path or "")
+
     # ------------------------------------------------------------------ actions
     @Slot(str)
     def copy_text(self, text):
@@ -1424,6 +1646,16 @@ class Backend(QObject):
     )
     historyItems = Property("QVariantList", lambda self: self._history_items, notify=changed)
     historyCount = Property(int, lambda self: self._history_count, notify=changed)
+    historyResults = Property(
+        "QVariantList", lambda self: self._history_query_items, notify=changed
+    )
+    historyResultsTotal = Property(
+        int, lambda self: self._history_query_total, notify=changed
+    )
+    historyResultsLoading = Property(
+        bool, lambda self: self._history_query_loading, notify=changed
+    )
+    historyError = Property(str, lambda self: self._history_error, notify=changed)
     devices = Property("QVariantList", lambda self: self._devices, notify=changed)
     outboxCount = Property(int, lambda self: self._outbox_count, notify=changed)
     localName = Property(str, lambda self: self._local_name, notify=changed)

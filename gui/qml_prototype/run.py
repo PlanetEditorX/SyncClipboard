@@ -72,7 +72,7 @@ def main(argv=None):
     window = engine.rootObjects()[0]
     from gui.qml_prototype.window import fit_window_to_screen
 
-    fit_window_to_screen(window)
+    fit_window_to_screen(window, persist=not args.demo and not args.screenshot)
     if args.page:
         window.setProperty("activePage", args.page)
     if args.overlay == "pairing":

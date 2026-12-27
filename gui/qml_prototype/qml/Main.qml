@@ -13,9 +13,14 @@ Window {
     title: "SyncClipboard"
     color: theme.bg
 
+    readonly property bool compactMode: width < 1280
+    readonly property bool singleColumn: width < 1280
+    property bool sidebarCollapsed: false
     property string activePage: "overview"
     property bool doctorOpen: false
     property bool pairOpen: false
+    property bool commandOpen: false
+    readonly property int commandResultCount: commandPalette.results.length
     property string toastText: ""
     property var appBackend: syncBackend
     property string pageTitle: {
@@ -34,16 +39,19 @@ Window {
         anchors.fill: parent
         Sidebar {
             id: sidebar
-            width: 236
+            width: root.sidebarCollapsed ? 64 : 236
             height: parent.height
             theme: theme
             backend: root.appBackend
             activePage: root.activePage
             appearanceMode: root.appBackend ? root.appBackend.appearanceMode : "System"
+            collapsed: root.sidebarCollapsed
+            compact: root.compactMode
             onNavigate: function (key) { root.activePage = key }
             onOpenDoctor: { root.doctorOpen = true; root.appBackend.run_doctor() }
             onOpenPairing: root.pairOpen = true
             onThemeRequested: function (mode) { root.appBackend.preview_appearance(mode) }
+            onToggleRequested: root.sidebarCollapsed = !root.sidebarCollapsed
         }
         Item {
             width: parent.width - sidebar.width
@@ -57,6 +65,7 @@ Window {
                 backend: root.appBackend
                 pageTitle: root.pageTitle
                 onOpenPairing: root.pairOpen = true
+                onOpenPalette: root.openCommandPalette()
             }
 
             Item {
@@ -69,6 +78,7 @@ Window {
                     anchors.fill: parent
                     theme: theme
                     backend: root.appBackend
+                    singleColumn: root.singleColumn
                     visible: root.activePage === "overview"
                     onOpenDoctor: { root.doctorOpen = true; root.appBackend.run_doctor() }
                     onOpenPairing: root.pairOpen = true
@@ -78,6 +88,7 @@ Window {
                     anchors.fill: parent
                     theme: theme
                     backend: root.appBackend
+                    singleColumn: root.singleColumn
                     visible: root.activePage === "sync"
                 }
                 DevicesPage {
@@ -108,6 +119,7 @@ Window {
                     anchors.fill: parent
                     theme: theme
                     backend: root.appBackend
+                    singleColumn: root.singleColumn
                     visible: root.activePage === "settings"
                 }
             }
@@ -127,6 +139,17 @@ Window {
         backend: root.appBackend
         open: root.pairOpen
         onCloseRequested: root.pairOpen = false
+    }
+    CommandPalette {
+        id: commandPalette
+        anchors.fill: parent
+        theme: theme
+        backend: root.appBackend
+        open: root.commandOpen
+        onCloseRequested: root.commandOpen = false
+        onNavigate: function (key) { root.activePage = key }
+        onOpenDoctor: { root.doctorOpen = true; root.appBackend.run_doctor() }
+        onOpenPairing: root.pairOpen = true
     }
 
     Rectangle {
@@ -160,6 +183,25 @@ Window {
     function showToast(text) {
         root.toastText = text
         toastTimer.restart()
+    }
+
+    function openCommandPalette() {
+        root.commandOpen = true
+    }
+
+    function setCommandQuery(text) {
+        commandPalette.queryText = String(text)
+    }
+
+    function runCommandAt(index) {
+        if (index < 0 || index >= commandPalette.results.length) return
+        commandPalette.activate(commandPalette.results[index])
+    }
+
+    Shortcut {
+        sequence: "Ctrl+K"
+        context: Qt.WindowShortcut
+        onActivated: root.openCommandPalette()
     }
 
     Connections {

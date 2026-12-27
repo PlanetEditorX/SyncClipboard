@@ -6,6 +6,7 @@ Rectangle {
     property var backend
     property string pageTitle: "总览"
     signal openPairing()
+    signal openPalette()
 
     color: theme.bg
     Rectangle {
@@ -78,6 +79,11 @@ Rectangle {
                     font.pixelSize: 9
                     font.family: theme.fontFamily
                 }
+            }
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: topbar.openPalette()
             }
         }
 

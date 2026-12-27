@@ -4,6 +4,7 @@ Item {
     id: page
     property QtObject theme
     property var backend
+    property bool singleColumn: false
     property bool edited: false
     property bool draftFolderEnabled: true
     property string draftFolderGb: "10"
@@ -274,11 +275,13 @@ Item {
                 }
             }
 
-            Row {
+            Grid {
                 width: parent.width
-                spacing: 16
+                columns: page.singleColumn ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 16
                 Rectangle {
-                    width: (parent.width - 16) / 2
+                    width: page.singleColumn ? parent.width : (parent.width - 16) / 2
                     height: 182
                     radius: 18
                     color: theme.card
@@ -318,7 +321,7 @@ Item {
                     }
                 }
                 Rectangle {
-                    width: (parent.width - 16) / 2
+                    width: page.singleColumn ? parent.width : (parent.width - 16) / 2
                     height: 182
                     radius: 18
                     color: theme.card

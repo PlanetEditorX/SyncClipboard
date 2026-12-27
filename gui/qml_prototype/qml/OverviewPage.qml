@@ -4,6 +4,7 @@ Item {
     id: page
     property QtObject theme
     property var backend
+    property bool singleColumn: false
     signal openDoctor()
     signal openPairing()
     signal navigate(string key)
@@ -235,14 +236,15 @@ Item {
             }
 
             // ---------------- Service cards ----------------
-            Row {
+            Grid {
                 width: parent.width
-                spacing: 16
-                height: 78
+                columns: page.singleColumn ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 16
 
                 Rectangle {
-                    width: (parent.width - 16) / 2
-                    height: parent.height
+                    width: page.singleColumn ? parent.width : (parent.width - 16) / 2
+                    height: 78
                     radius: 18
                     color: theme.card
                     border.width: 1
@@ -284,8 +286,8 @@ Item {
                 }
 
                 Rectangle {
-                    width: (parent.width - 16) / 2
-                    height: parent.height
+                    width: page.singleColumn ? parent.width : (parent.width - 16) / 2
+                    height: 78
                     radius: 18
                     color: theme.card
                     border.width: 1
@@ -331,12 +333,14 @@ Item {
             }
 
             // ---------------- Recent sync + Devices ----------------
-            Row {
+            Grid {
                 width: parent.width
-                spacing: 16
+                columns: page.singleColumn ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 16
 
                 Rectangle {
-                    width: (parent.width - 16) * 0.52
+                    width: page.singleColumn ? parent.width : (parent.width - 16) * 0.52
                     height: 318
                     radius: 18
                     color: theme.card
@@ -424,7 +428,7 @@ Item {
                 }
 
                 Rectangle {
-                    width: (parent.width - 16) * 0.48
+                    width: page.singleColumn ? parent.width : (parent.width - 16) * 0.48
                     height: 318
                     radius: 18
                     color: theme.card
@@ -540,12 +544,14 @@ Item {
             }
 
             // ---------------- Sync direction + Transfer ----------------
-            Row {
+            Grid {
                 width: parent.width
-                spacing: 16
+                columns: page.singleColumn ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 16
 
                 Rectangle {
-                    width: (parent.width - 16) * 0.5
+                    width: page.singleColumn ? parent.width : (parent.width - 16) * 0.5
                     height: 168
                     radius: 18
                     color: theme.card
@@ -571,7 +577,7 @@ Item {
                 }
 
                 Rectangle {
-                    width: (parent.width - 16) * 0.5
+                    width: page.singleColumn ? parent.width : (parent.width - 16) * 0.5
                     height: 168
                     radius: 18
                     color: theme.card

@@ -6,10 +6,13 @@ Rectangle {
     property var backend
     property string activePage: "overview"
     property string appearanceMode: "System"
+    property bool collapsed: false
+    property bool compact: false
     signal navigate(string key)
     signal openDoctor()
     signal openPairing()
     signal themeRequested(string mode)
+    signal toggleRequested()
 
     color: theme.sidebar
     Rectangle {
@@ -35,13 +38,14 @@ Rectangle {
         border.color: theme.accentSoftBorder
         Behavior on color { ColorAnimation { duration: 130 } }
         Icon {
-            x: 13
+            x: sidebar.collapsed ? (navItem.width - 18) / 2 : 13
             anchors.verticalCenter: parent.verticalCenter
             name: navItem.icon
             size: 18
             color: navItem.active ? theme.accentStrong : theme.muted
         }
         Text {
+            visible: !sidebar.collapsed
             x: 38
             anchors.verticalCenter: parent.verticalCenter
             text: navItem.label
@@ -51,7 +55,7 @@ Rectangle {
             font.family: theme.fontFamily
         }
         Rectangle {
-            visible: navItem.badge.length > 0
+            visible: !sidebar.collapsed && navItem.badge.length > 0
             anchors.right: parent.right
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter
@@ -87,13 +91,14 @@ Rectangle {
         radius: 11
         color: toolMouse.hovered ? theme.cardAlt : "transparent"
         Icon {
-            x: 13
+            x: sidebar.collapsed ? (toolItem.width - 17) / 2 : 13
             anchors.verticalCenter: parent.verticalCenter
             name: toolItem.icon
             size: 17
             color: theme.muted
         }
         Text {
+            visible: !sidebar.collapsed
             x: 38
             anchors.verticalCenter: parent.verticalCenter
             text: toolItem.label
@@ -126,8 +131,8 @@ Rectangle {
         Row {
             spacing: 11
             Rectangle {
-                width: 40
-                height: 40
+                width: sidebar.collapsed ? 36 : 40
+                height: sidebar.collapsed ? 36 : 40
                 radius: 13
                 gradient: Gradient {
                     orientation: Gradient.Horizontal
@@ -142,6 +147,7 @@ Rectangle {
                 }
             }
             Column {
+                visible: !sidebar.collapsed
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 1
                 Text {
@@ -159,8 +165,32 @@ Rectangle {
                 }
             }
         }
+        Rectangle {
+            visible: sidebar.compact
+            width: sidebar.width - 28
+            height: 30
+            radius: 9
+            color: collapseMouse.hovered ? theme.cardAlt : "transparent"
+            border.width: 1
+            border.color: theme.border
+            Text {
+                anchors.centerIn: parent
+                text: sidebar.collapsed ? "»" : "« 收起侧栏"
+                color: theme.muted
+                font.pixelSize: 11
+                font.family: theme.fontFamily
+            }
+            MouseArea {
+                id: collapseMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: sidebar.toggleRequested()
+            }
+        }
         Item { width: 1; height: 14 }
         Text {
+            visible: !sidebar.collapsed
             x: 12
             text: "工作台"
             color: theme.faint
@@ -182,6 +212,7 @@ Rectangle {
         SideNav { label: "设置"; icon: "settings"; pageKey: "settings"; active: sidebar.activePage === "settings" }
         Item { width: 1; height: 6 }
         Text {
+            visible: !sidebar.collapsed
             x: 12
             text: "工具"
             color: theme.faint
@@ -197,6 +228,7 @@ Rectangle {
     }
 
     Column {
+        visible: !sidebar.collapsed
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom

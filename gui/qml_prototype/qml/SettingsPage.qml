@@ -4,8 +4,16 @@ Item {
     id: page
     property QtObject theme
     property var backend
+    property bool singleColumn: false
     property bool edited: false
     property bool updateEdited: false
+    property string connectionError: ""
+    property string updateError: ""
+    property bool draftLocalHost: {
+        var host = draftHost.trim().toLowerCase()
+        return host === "" || host === "127.0.0.1" || host === "localhost"
+            || host === "::1" || host === "[::1]"
+    }
     property string draftHost: ""
     property string draftPort: ""
     property string draftName: ""
@@ -24,6 +32,7 @@ Item {
         draftFilePort = String(backend.fileServerPort)
         draftSecret = backend.secret
         draftSavePath = backend.savePath
+        connectionError = ""
     }
 
     function reloadUpdateDrafts() {
@@ -31,10 +40,17 @@ Item {
         draftUpdateSource = backend.updateSource
         draftMirror = backend.updateMirrorPrefix
         draftProxy = backend.updateProxy
+        updateError = ""
     }
 
     function saveUpdateSource() {
         if (!backend) return
+        var problem = backend.validate_update_source_fields(draftUpdateSource, draftMirror, draftProxy)
+        if (problem && problem.length > 0) {
+            page.updateError = problem
+            return
+        }
+        page.updateError = ""
         var ok = backend.save_update_source(draftUpdateSource, draftMirror, draftProxy)
         if (ok) {
             page.updateEdited = false
@@ -44,6 +60,14 @@ Item {
 
     function saveConnection() {
         if (!backend) return
+        var problem = backend.validate_connection_fields(
+            draftHost, draftPort, draftName, draftFilePort, draftSecret, draftSavePath
+        )
+        if (problem && problem.length > 0) {
+            page.connectionError = problem
+            return
+        }
+        page.connectionError = ""
         var ok = backend.save_connection(
             draftHost, draftPort, draftName, draftFilePort,
             draftSecret, draftSavePath, backend.textMode, backend.fileMode
@@ -76,10 +100,12 @@ Item {
         property string label: ""
         property string placeholder: ""
         property bool password: false
+        property bool browse: false
         property string value: ""
         property bool missing: false
         signal editedText(string text)
-        width: (page.width - 114) / 2
+        signal browseRequested()
+        width: page.singleColumn ? (page.width - 96) : (page.width - 114) / 2
         spacing: 5
         Text { text: field.label; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
         Rectangle {
@@ -93,7 +119,7 @@ Item {
                 id: input
                 anchors.fill: parent
                 anchors.leftMargin: 12
-                anchors.rightMargin: 12
+                anchors.rightMargin: field.browse ? 62 : 12
                 verticalAlignment: TextInput.AlignVCenter
                 color: theme.text
                 selectionColor: theme.accent
@@ -120,6 +146,32 @@ Item {
                 font.pixelSize: 12
                 font.family: theme.fontFamily
             }
+            Rectangle {
+                visible: field.browse
+                anchors.right: parent.right
+                anchors.rightMargin: 4
+                anchors.verticalCenter: parent.verticalCenter
+                width: 52
+                height: 32
+                radius: 8
+                color: browseMouse.hovered ? theme.accentSoft : theme.card
+                border.width: 1
+                border.color: theme.border
+                Text {
+                    anchors.centerIn: parent
+                    text: "选择"
+                    color: theme.accentStrong
+                    font.pixelSize: 11
+                    font.family: theme.fontFamily
+                }
+                MouseArea {
+                    id: browseMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: field.browseRequested()
+                }
+            }
         }
     }
 
@@ -139,7 +191,7 @@ Item {
 
             Rectangle {
                 width: parent.width
-                height: 332
+                height: page.singleColumn ? 560 : 372
                 radius: 18
                 color: theme.card
                 border.width: 1
@@ -155,46 +207,71 @@ Item {
                     x: 20
                     y: 54
                     width: parent.width - 40
-                    columns: 2
+                    columns: page.singleColumn ? 1 : 2
                     columnSpacing: 18
                     rowSpacing: 12
                     SettingField {
                         label: "服务器地址"
                         placeholder: "例如 192.168.1.10"
                         value: page.draftHost
-                        onEditedText: function (text) { page.draftHost = text }
+                        onEditedText: function (text) { page.draftHost = text; page.connectionError = "" }
                     }
                     SettingField {
                         label: "服务器端口"
                         placeholder: "8000"
                         value: page.draftPort
-                        onEditedText: function (text) { page.draftPort = text }
+                        onEditedText: function (text) { page.draftPort = text; page.connectionError = "" }
                     }
                     SettingField {
                         label: "本机名称"
                         placeholder: "用于识别此设备"
                         value: page.draftName
-                        onEditedText: function (text) { page.draftName = text }
+                        onEditedText: function (text) { page.draftName = text; page.connectionError = "" }
                     }
                     SettingField {
                         label: "文件服务端口"
                         placeholder: "8899"
                         value: page.draftFilePort
-                        onEditedText: function (text) { page.draftFilePort = text }
+                        onEditedText: function (text) { page.draftFilePort = text; page.connectionError = "" }
                     }
                     SettingField {
                         label: "共享密钥"
                         placeholder: "访问服务器所需密钥"
                         password: true
                         value: page.draftSecret
-                        onEditedText: function (text) { page.draftSecret = text }
+                        onEditedText: function (text) { page.draftSecret = text; page.connectionError = "" }
                     }
                     SettingField {
                         label: "文件保存目录"
                         placeholder: "例如 D:/Downloads"
+                        browse: true
                         value: page.draftSavePath
-                        onEditedText: function (text) { page.draftSavePath = text }
+                        onEditedText: function (text) { page.draftSavePath = text; page.connectionError = "" }
+                        onBrowseRequested: {
+                            if (!page.backend) return
+                            var picked = page.backend.choose_save_path()
+                            if (picked && picked.length > 0) {
+                                page.draftSavePath = picked
+                                page.edited = true
+                                page.connectionError = ""
+                            }
+                        }
                     }
+                }
+                Text {
+                    x: 20
+                    y: page.singleColumn ? 482 : 264
+                    width: parent.width - 40
+                    height: 18
+                    text: page.connectionError.length > 0
+                          ? "校验失败：" + page.connectionError
+                          : (page.draftLocalHost
+                             ? "当前连接本机服务端：修改共享密钥会同步写入 server_config.json"
+                             : "仅修改客户端配置；远端服务端的共享密钥需另行修改")
+                    color: page.connectionError.length > 0 ? theme.orange : theme.muted
+                    font.pixelSize: 11
+                    font.family: theme.fontFamily
+                    elide: Text.ElideRight
                 }
                 Row {
                     x: 20
@@ -228,7 +305,7 @@ Item {
 
             Rectangle {
                 width: parent.width
-                height: 208
+                height: 236
                 radius: 18
                 color: theme.card
                 border.width: 1
@@ -273,6 +350,7 @@ Item {
                                     onClicked: {
                                         page.draftUpdateSource = modelData.value
                                         page.updateEdited = true
+                                        page.updateError = ""
                                     }
                                 }
                             }
@@ -295,7 +373,7 @@ Item {
                     label: "镜像地址前缀"
                     placeholder: "https://gh-proxy.com"
                     value: page.draftMirror
-                    onEditedText: function (text) { page.draftMirror = text; page.updateEdited = true }
+                    onEditedText: function (text) { page.draftMirror = text; page.updateEdited = true; page.updateError = "" }
                 }
                 SettingField {
                     x: 20; y: 102
@@ -304,7 +382,7 @@ Item {
                     label: "代理地址"
                     placeholder: "http://127.0.0.1:7890"
                     value: page.draftProxy
-                    onEditedText: function (text) { page.draftProxy = text; page.updateEdited = true }
+                    onEditedText: function (text) { page.draftProxy = text; page.updateEdited = true; page.updateError = "" }
                 }
                 Row {
                     x: 20
@@ -314,10 +392,13 @@ Item {
                     Text {
                         width: parent.width - 156
                         anchors.verticalCenter: parent.verticalCenter
-                        text: page.updateEdited ? "有未保存的更新源修改" : "更新源设置写入 client_config.json"
-                        color: page.updateEdited ? theme.orange : theme.muted
+                        text: page.updateError.length > 0
+                              ? "校验失败：" + page.updateError
+                              : (page.updateEdited ? "有未保存的更新源修改" : "更新源设置写入 client_config.json")
+                        color: page.updateError.length > 0 || page.updateEdited ? theme.orange : theme.muted
                         font.pixelSize: 11
                         font.family: theme.fontFamily
+                        elide: Text.ElideRight
                     }
                     Rectangle {
                         width: 144; height: 38; radius: 11
@@ -331,11 +412,13 @@ Item {
                 }
             }
 
-            Row {
+            Grid {
                 width: parent.width
-                spacing: 16
+                columns: page.singleColumn ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 16
                 Rectangle {
-                    width: (parent.width - 16) / 2
+                    width: page.singleColumn ? parent.width : (parent.width - 16) / 2
                     height: 150
                     radius: 18
                     color: theme.card
@@ -345,7 +428,7 @@ Item {
                     Text {
                         x: 20; y: 44
                         width: parent.width - 40
-                        text: "当前：" + (page.backend ? page.backend.appearanceMode : "System") + "（侧边栏底部切换并立即写入 gui_state.json）"
+                        text: "当前：" + (page.backend ? page.backend.appearanceMode : "System") + "（跟随系统会实时跟随系统主题；侧边栏底部切换并立即写入 gui_state.json）"
                         color: theme.muted
                         font.pixelSize: 12
                         font.family: theme.fontFamily
@@ -376,7 +459,7 @@ Item {
                     }
                 }
                 Rectangle {
-                    width: (parent.width - 16) / 2
+                    width: page.singleColumn ? parent.width : (parent.width - 16) / 2
                     height: 150
                     radius: 18
                     color: theme.card
