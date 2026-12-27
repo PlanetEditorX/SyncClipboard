@@ -1,0 +1,155 @@
+import QtQuick
+import QtQuick.Window
+
+Window {
+    id: root
+    width: 1280
+    height: 860
+    minimumWidth: 1060
+    minimumHeight: 680
+    visible: true
+    title: "SyncClipboard · QML 原型"
+    color: theme.bg
+
+    property string activePage: "overview"
+    property bool doctorOpen: false
+    property bool pairOpen: false
+    property string toastText: ""
+    property var appBackend: syncBackend
+    property string pageTitle: {
+        if (activePage === "sync") return "同步设置"
+        if (activePage === "devices") return "设备"
+        if (activePage === "timeline") return "时间线"
+        if (activePage === "settings") return "设置"
+        return "总览"
+    }
+
+    Theme { id: theme; dark: root.appBackend ? root.appBackend.dark : false }
+
+    Row {
+        anchors.fill: parent
+        Sidebar {
+            id: sidebar
+            width: 236
+            height: parent.height
+            theme: theme
+            backend: root.appBackend
+            activePage: root.activePage
+            appearanceMode: root.appBackend ? root.appBackend.appearanceMode : "System"
+            onNavigate: function (key) { root.activePage = key }
+            onOpenDoctor: { root.doctorOpen = true; root.appBackend.run_doctor() }
+            onOpenPairing: root.pairOpen = true
+            onThemeRequested: function (mode) { root.appBackend.preview_appearance(mode) }
+        }
+        Item {
+            width: parent.width - sidebar.width
+            height: parent.height
+
+            TopBar {
+                id: topbar
+                width: parent.width
+                height: 78
+                theme: theme
+                backend: root.appBackend
+                pageTitle: root.pageTitle
+                onOpenPairing: root.pairOpen = true
+            }
+
+            Item {
+                y: 78
+                width: parent.width
+                height: parent.height - 78
+                clip: true
+
+                OverviewPage {
+                    anchors.fill: parent
+                    theme: theme
+                    backend: root.appBackend
+                    visible: root.activePage === "overview"
+                    onOpenDoctor: { root.doctorOpen = true; root.appBackend.run_doctor() }
+                    onOpenPairing: root.pairOpen = true
+                    onNavigate: function (key) { root.activePage = key }
+                }
+                SyncPage {
+                    anchors.fill: parent
+                    theme: theme
+                    backend: root.appBackend
+                    visible: root.activePage === "sync"
+                }
+                DevicesPage {
+                    anchors.fill: parent
+                    theme: theme
+                    backend: root.appBackend
+                    visible: root.activePage === "devices"
+                }
+                TimelinePage {
+                    anchors.fill: parent
+                    theme: theme
+                    backend: root.appBackend
+                    visible: root.activePage === "timeline"
+                }
+                SettingsPage {
+                    anchors.fill: parent
+                    theme: theme
+                    backend: root.appBackend
+                    visible: root.activePage === "settings"
+                }
+            }
+        }
+    }
+
+    DoctorOverlay {
+        anchors.fill: parent
+        theme: theme
+        backend: root.appBackend
+        open: root.doctorOpen
+        onCloseRequested: root.doctorOpen = false
+    }
+    PairingOverlay {
+        anchors.fill: parent
+        theme: theme
+        backend: root.appBackend
+        open: root.pairOpen
+        onCloseRequested: root.pairOpen = false
+    }
+
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 26
+        visible: root.toastText.length > 0
+        width: toastLabel.implicitWidth + 36
+        height: 40
+        radius: 12
+        color: theme.dark ? "#e61a2538" : "#f20f1b2d"
+        border.width: 1
+        border.color: theme.border
+        z: 80
+        Text {
+            id: toastLabel
+            anchors.centerIn: parent
+            text: root.toastText
+            color: "#ffffff"
+            font.pixelSize: 12
+            font.family: theme.fontFamily
+        }
+    }
+
+    Timer {
+        id: toastTimer
+        interval: 2200
+        onTriggered: root.toastText = ""
+    }
+
+    function showToast(text) {
+        root.toastText = text
+        toastTimer.restart()
+    }
+
+    Connections {
+        target: root.appBackend
+        function onToast(message) {
+            root.showToast(message)
+        }
+    }
+}

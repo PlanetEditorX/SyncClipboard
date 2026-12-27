@@ -78,6 +78,19 @@ python client/run.py    # 只跑剪贴板客户端
 
 配置文件首次运行会自动生成在 `config/`，模板见 `config/example/`。
 
+### Qt Quick/QML 界面原型（预览）
+
+新界面方向（侧边栏分页 + 现代卡片，对齐 NectarLink 风格）目前在独立原型里验证，**尚未替换正式 PySide6 窗口**；正式后端与配置完全复用：
+
+```bash
+python gui/qml_prototype/run.py            # 读取真实配置，连接现有服务端接口
+python gui/qml_prototype/run.py --demo     # 演示数据，不访问服务端
+python gui/qml_prototype/run.py --demo --theme dark --screenshot out.png
+python gui/qml_prototype/run.py --demo --page timeline --overlay pairing
+```
+
+原型已包含：总览 / 同步设置 / 设备 / 时间线 / 设置 五个页面，浅色与深色主题切换（跟随系统 / 浅色 / 深色），同步历史搜索与复制，连接诊断弹层，扫码配对二维码弹层。设计稿与效果图在 `docs/ui-prototype/`（`index.html`、`overview-light/dark.png`、`qml-prototype-light/dark.png`）。分支 `feat/qt-quick-ui` 用于验证这条路线。
+
 ### Docker 部署示例
 
 可以使用 Docker 或 Docker Compose 启动服务端，并挂载本地配置、日志和 latest 数据目录：
@@ -400,6 +413,7 @@ SyncClipboard/
 │   ├── file_watcher_handler.py
 │   ├── main_window.py         # 设置校验（纯逻辑）
 │   ├── icon_theme.py
+│   ├── qml_prototype/         # Qt Quick/QML 界面原型（run.py + backend.py + qml/*.qml）
 │   └── icon/                  # 托盘图标（浅色 / 深色）
 ├── server/
 │   ├── run.py                 # 服务端主入口（监听 0.0.0.0）

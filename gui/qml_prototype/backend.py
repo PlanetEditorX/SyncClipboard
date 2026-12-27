@@ -1,0 +1,530 @@
+"""QML 界面原型的 Python 后端桥。
+
+只为原型服务：读取现有 config/ 与 HTTP 接口（/diagnostics、/history、/clients），
+把数据整理成 QML 可以直接渲染的属性；不修改正式 PySide6 窗口，也不写配置。
+"""
+
+import json
+import tempfile
+import threading
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import requests
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+
+from common.utils import BASE_DIR
+from gui.config_manager import ConfigManager
+from gui.qt_doctor import run_diagnostics
+from gui.qt_pairing import build_pair_link, resolve_pair_host
+from gui.qt_theme import system_prefers_dark
+
+REQUEST_TIMEOUT = (1.2, 3)
+POLL_INTERVAL_MS = 5000
+
+DEMO_HISTORY = [
+    {
+        "type": "text",
+        "content": "项目周报：本周完成同步内核加固与界面改版",
+        "source": "DESKTOP-PC",
+        "timestamp": datetime.now().isoformat(),
+    },
+    {
+        "type": "file",
+        "kind": "file",
+        "name": "设计稿-v2-final.pdf",
+        "content": "设计稿-v2-final.pdf",
+        "size": 13002342,
+        "source": "DESKTOP-PC",
+        "timestamp": (datetime.now() - timedelta(minutes=2)).isoformat(),
+    },
+    {
+        "type": "text",
+        "content": "会议地址：https://meeting.example.com/room/203",
+        "source": "熊熊的 iPhone",
+        "timestamp": (datetime.now() - timedelta(minutes=8)).isoformat(),
+    },
+    {
+        "type": "file",
+        "kind": "folder",
+        "name": "素材文件夹",
+        "content": "素材文件夹（24 个文件 · 186 MB）",
+        "size": 195035136,
+        "source": "NOTEBOOK",
+        "timestamp": (datetime.now() - timedelta(hours=2)).isoformat(),
+    },
+]
+
+DEMO_DEVICES = [
+    {"local_name": "DESKTOP-PC", "os": "Windows", "ip": "192.168.1.24",
+     "port": 8899, "online": True, "is_server": True},
+    {"local_name": "熊熊的 iPhone", "os": "iOS", "ip": "192.168.1.31",
+     "port": 0, "online": True, "is_server": False},
+    {"local_name": "NOTEBOOK", "os": "Windows", "ip": "192.168.1.27",
+     "port": 8899, "online": None, "is_server": False},
+]
+
+
+def _human_time(value):
+    if not value:
+        return "—"
+    try:
+        stamp = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return str(value)
+    now = datetime.now()
+    if stamp.date() == now.date():
+        diff = now - stamp
+        if diff.total_seconds() < 60:
+            return "刚刚"
+        if diff.total_seconds() < 3600:
+            return f"{int(diff.total_seconds() // 60)} 分钟前"
+        return f"今天 {stamp.strftime('%H:%M')}"
+    if stamp.date() == (now - timedelta(days=1)).date():
+        return f"昨天 {stamp.strftime('%H:%M')}"
+    if stamp.year == now.year:
+        return stamp.strftime("%m-%d %H:%M")
+    return stamp.strftime("%Y-%m-%d")
+
+
+def _format_size(size):
+    try:
+        value = float(size or 0)
+    except (TypeError, ValueError):
+        return ""
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def _normalize_history(entry):
+    kind = str(entry.get("type") or "text")
+    content = str(entry.get("content") or "")
+    preview = content
+    if kind == "file":
+        label = "目录" if entry.get("kind") == "folder" else "文件"
+        size = entry.get("size")
+        size_text = f" · {_format_size(size)}" if size else ""
+        preview = content or str(entry.get("name") or "")
+        meta = f"{'目录共享' if entry.get('kind') == 'folder' else '共享文件'}{size_text}"
+    else:
+        meta = "文本"
+    flat = preview.replace("\r", " ").replace("\n", " ")
+    if len(flat) > 90:
+        flat = flat[:90] + "…"
+    return {
+        "id": str(entry.get("id") or ""),
+        "type": kind,
+        "content": content,
+        "preview": flat,
+        "source": str(entry.get("source") or "未知来源"),
+        "meta": meta,
+        "time": _human_time(entry.get("timestamp")),
+        "timestamp": str(entry.get("timestamp") or ""),
+    }
+
+
+def _normalize_device(entry):
+    name = str(entry.get("local_name") or "未知设备")
+    os_name = str(entry.get("os") or "Unknown")
+    ip = str(entry.get("ip") or "")
+    port = entry.get("port") or 0
+    online = entry.get("online")
+    if online is True:
+        status, status_kind = "在线", "on"
+    elif online is False:
+        status, status_kind = "离线", "off"
+    else:
+        status, status_kind = "轮询", "idle"
+    role = " · 本机" if entry.get("is_server") else ""
+    meta = f"{os_name} · {ip}" + (f" · {port}" if port else "") + role
+    avatar = name[:1].upper() if name else "?"
+    return {
+        "name": name,
+        "meta": meta,
+        "status": status,
+        "statusKind": status_kind,
+        "avatar": avatar,
+        "online": online,
+    }
+
+
+class Backend(QObject):
+    changed = Signal()
+    toast = Signal(str)
+    _pollResult = Signal(str)
+    _doctorResult = Signal(str)
+
+    def __init__(self, demo=False):
+        super().__init__()
+        self.demo = bool(demo)
+        self._busy = False
+        self._doctor_running = False
+
+        self._server_host = "127.0.0.1"
+        self._server_port = 8000
+        self._file_server_port = 8899
+        self._local_name = "DESKTOP-PC"
+        self._key = ""
+        self._text_mode = "both"
+        self._file_mode = "both"
+        self._appearance_mode = "System"
+        self._dark = system_prefers_dark()
+
+        self._status_text = "正在连接…"
+        self._online = False
+        self._server_alive = False
+        self._file_alive = False
+        self._history_items = []
+        self._history_count = 0
+        self._devices = []
+        self._outbox_count = 0
+        self._server_version = ""
+        self._addresses_text = ""
+        self._latest_summary = ""
+        self._doctor_items = []
+        self._doctor_summary = ""
+        self._pair_link = ""
+        self._qr_source = ""
+
+        self._load_config()
+        if self.demo:
+            self._server_host = "192.168.1.24"
+            self._server_port = 8000
+            self._file_server_port = 8899
+            self._local_name = "DESKTOP-PC"
+            self._key = "demo-key"
+            self._text_mode = "both"
+            self._file_mode = "both"
+            self._manager = None
+        self._load_outbox_count()
+        self._prepare_pairing()
+
+        self._pollResult.connect(self._apply_poll)
+        self._doctorResult.connect(self._apply_doctor)
+
+        if self.demo:
+            self._apply_demo()
+        else:
+            self.refresh()
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(POLL_INTERVAL_MS)
+        self._timer.timeout.connect(self.refresh)
+        if not self.demo:
+            self._timer.start()
+
+    # ------------------------------------------------------------------ config
+    def _load_config(self):
+        try:
+            manager = ConfigManager()
+            manager.load_state()
+            manager.load_client_config()
+            self._manager = manager
+        except Exception:  # noqa: BLE001
+            self._manager = None
+            return
+        self._server_host = str(getattr(manager, "server_host", "") or "127.0.0.1")
+        self._server_port = int(getattr(manager, "server_port", 8000) or 8000)
+        self._file_server_port = int(getattr(manager, "file_server_port", 8899) or 8899)
+        self._local_name = str(getattr(manager, "local_name", "") or "DESKTOP-PC")
+        self._key = str(getattr(manager, "key", "") or "")
+        self._text_mode = str(getattr(manager, "text_sync_mode", "both") or "both")
+        self._file_mode = str(getattr(manager, "file_sync_mode", "both") or "both")
+        self._appearance_mode = str(getattr(manager, "appearance_mode", "System") or "System")
+        if self._appearance_mode == "Dark":
+            self._dark = True
+        elif self._appearance_mode == "Light":
+            self._dark = False
+        else:
+            self._dark = system_prefers_dark()
+
+    def _load_outbox_count(self):
+        path = Path(BASE_DIR) / "latest" / "client_outbox.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self._outbox_count = len(data) if isinstance(data, list) else 0
+        except (OSError, json.JSONDecodeError):
+            self._outbox_count = 0
+
+    def _prepare_pairing(self):
+        if self._manager is None and not self.demo:
+            self._pair_link = ""
+            self._qr_source = ""
+            return
+        try:
+            if self.demo:
+                cfg = type("Cfg", (), {})()
+                cfg.server_host = self._server_host
+                cfg.server_port = self._server_port
+                cfg.key = self._key
+                cfg.local_name = self._local_name
+                cfg.file_server_port = self._file_server_port
+                self._pair_link = build_pair_link(cfg)
+            else:
+                self._pair_link = build_pair_link(self._manager)
+            import qrcode
+
+            qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=8, border=2)
+            qr.add_data(self._pair_link)
+            qr.make(fit=True)
+            image = qr.make_image(fill_color="black", back_color="white")
+            folder = Path(tempfile.gettempdir()) / "syncclipboard_qml_proto"
+            folder.mkdir(parents=True, exist_ok=True)
+            qr_path = folder / "pairing.png"
+            image.save(str(qr_path))
+            self._qr_source = QUrl.fromLocalFile(str(qr_path)).toString()
+        except Exception:  # noqa: BLE001
+            self._qr_source = ""
+
+    def _apply_demo(self):
+        self._online = True
+        self._server_alive = True
+        self._file_alive = True
+        self._status_text = "已连接 · 3 台设备"
+        self._history_items = [_normalize_history(item) for item in DEMO_HISTORY]
+        self._history_count = 24
+        self._devices = [_normalize_device(item) for item in DEMO_DEVICES]
+        self._outbox_count = 0
+        self._server_version = "1.12.32"
+        host = resolve_pair_host(self._server_host)
+        self._addresses_text = host
+        self._latest_summary = "来自 DESKTOP-PC · 24 字"
+        self.changed.emit()
+
+    # ------------------------------------------------------------------ polling
+    @Slot()
+    def refresh(self):
+        if self.demo or self._busy:
+            return
+        self._busy = True
+        threading.Thread(target=self._poll_worker, name="qml-proto-poll", daemon=True).start()
+
+    def _poll_worker(self):
+        host = str(self._server_host or "").strip()
+        if host.lower() in {"127.0.0.1", "localhost", "::1", "[::1]", ""}:
+            host = "127.0.0.1"
+        base = f"http://{host}:{self._server_port}"
+        payload = {
+            "online": False,
+            "serverAlive": False,
+            "fileAlive": False,
+            "statusText": "未连接",
+            "history": [],
+            "historyCount": 0,
+            "devices": [],
+            "serverVersion": "",
+            "addressesText": "",
+            "latestSummary": "",
+        }
+        try:
+            status = requests.get(f"{base}/status", timeout=REQUEST_TIMEOUT)
+            if status.status_code == 200:
+                payload["serverAlive"] = True
+                payload["online"] = True
+        except requests.RequestException:
+            pass
+        try:
+            diag = requests.get(
+                f"{base}/diagnostics",
+                headers={"key": self._key},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if diag.status_code == 200:
+                data = diag.json()
+                server = data.get("server") or {}
+                payload["online"] = True
+                payload["serverAlive"] = True
+                payload["serverVersion"] = str(server.get("version") or "")
+                payload["addressesText"] = "、".join(server.get("addresses") or [])
+                payload["historyCount"] = int(data.get("history_count") or 0)
+                latest = data.get("latest_text")
+                if isinstance(latest, dict):
+                    payload["latestSummary"] = (
+                        f"来自 {latest.get('source') or '未知'} · {latest.get('length', 0)} 字"
+                    )
+            elif diag.status_code == 403:
+                payload["statusText"] = "密钥不匹配"
+        except requests.RequestException:
+            pass
+        try:
+            history_resp = requests.get(
+                f"{base}/history",
+                headers={"key": self._key},
+                params={"limit": 30},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if history_resp.status_code == 200:
+                data = history_resp.json()
+                if isinstance(data, dict) and data.get("status") == "ok":
+                    payload["history"] = [
+                        _normalize_history(entry)
+                        for entry in (data.get("items") or [])
+                        if isinstance(entry, dict)
+                    ]
+                    payload["historyCount"] = int(data.get("total") or len(payload["history"]))
+        except requests.RequestException:
+            pass
+        try:
+            clients_resp = requests.get(
+                f"{base}/clients",
+                headers={"key": self._key},
+                params={"probe": 1},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if clients_resp.status_code == 200:
+                data = clients_resp.json()
+                if isinstance(data, dict):
+                    payload["devices"] = [
+                        _normalize_device(entry)
+                        for entry in (data.get("clients") or [])
+                        if isinstance(entry, dict)
+                    ]
+        except requests.RequestException:
+            pass
+        try:
+            ping = requests.get(
+                f"http://127.0.0.1:{self._file_server_port}/ping", timeout=REQUEST_TIMEOUT
+            )
+            payload["fileAlive"] = ping.status_code == 200
+        except requests.RequestException:
+            pass
+        online_count = sum(1 for d in payload["devices"] if d.get("online") is True)
+        if payload["online"]:
+            payload["statusText"] = f"已连接 · {online_count} 台设备在线" if online_count else "已连接"
+        elif not payload["statusText"]:
+            payload["statusText"] = "未连接"
+        self._pollResult.emit(json.dumps(payload, ensure_ascii=False))
+
+    @Slot(str)
+    def _apply_poll(self, raw):
+        self._busy = False
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError):
+            return
+        self._online = bool(data.get("online"))
+        self._server_alive = bool(data.get("serverAlive"))
+        self._file_alive = bool(data.get("fileAlive"))
+        self._status_text = str(data.get("statusText") or "未连接")
+        self._history_items = data.get("history") or []
+        self._history_count = int(data.get("historyCount") or 0)
+        self._devices = data.get("devices") or []
+        self._server_version = str(data.get("serverVersion") or "")
+        self._addresses_text = str(data.get("addressesText") or "")
+        self._latest_summary = str(data.get("latestSummary") or "")
+        self._load_outbox_count()
+        self.changed.emit()
+
+    # ------------------------------------------------------------------ doctor
+    @Slot()
+    def run_doctor(self):
+        if self.demo:
+            self._apply_doctor(json.dumps([
+                {
+                    "title": "演示诊断",
+                    "ok": True,
+                    "detail": "演示模式：切到真实模式后会检查服务端、密钥、设备与端口",
+                }
+            ], ensure_ascii=False))
+            return
+        if self._doctor_running:
+            return
+        self._doctor_running = True
+        self.changed.emit()
+        threading.Thread(target=self._doctor_worker, name="qml-proto-doctor", daemon=True).start()
+
+    def _doctor_worker(self):
+        try:
+            results = run_diagnostics(self._manager) if self._manager is not None else [
+                {"title": "配置", "ok": False, "detail": "读取配置失败"}
+            ]
+        except Exception as exc:  # noqa: BLE001
+            results = [{"title": "诊断异常", "ok": False, "detail": str(exc)}]
+        self._doctorResult.emit(json.dumps(results, ensure_ascii=False))
+
+    @Slot(str)
+    def _apply_doctor(self, raw):
+        self._doctor_running = False
+        try:
+            self._doctor_items = json.loads(raw)
+        except (TypeError, ValueError):
+            self._doctor_items = []
+        failed = sum(1 for item in self._doctor_items if not item.get("ok"))
+        self._doctor_summary = "全部检查通过" if failed == 0 else f"{failed} 项异常"
+        self.changed.emit()
+
+    # ------------------------------------------------------------------ actions
+    @Slot(str)
+    def copy_text(self, text):
+        from PySide6.QtGui import QGuiApplication
+
+        clip = QGuiApplication.clipboard()
+        if clip is not None and text:
+            clip.setText(str(text))
+            self.toast.emit("已复制到剪贴板")
+
+    @Slot(str)
+    def preview_text_mode(self, mode):
+        self._text_mode = str(mode or "both")
+        self.changed.emit()
+        self.toast.emit("原型预览：同步模式未写入配置")
+
+    @Slot(str)
+    def preview_file_mode(self, mode):
+        self._file_mode = str(mode or "both")
+        self.changed.emit()
+        self.toast.emit("原型预览：同步模式未写入配置")
+
+    @Slot(str)
+    def preview_appearance(self, mode):
+        mode = str(mode or "System")
+        if mode not in ("System", "Light", "Dark"):
+            mode = "System"
+        self._appearance_mode = mode
+        if mode == "Dark":
+            self._dark = True
+        elif mode == "Light":
+            self._dark = False
+        else:
+            self._dark = system_prefers_dark()
+        self.changed.emit()
+
+    # ------------------------------------------------------------------ properties
+    def _prop(self, name, getter_type, attr):
+        return Property(getter_type, lambda: getattr(self, attr), notify=self.changed)
+
+    dark = Property(bool, lambda self: self._dark, notify=changed)
+    appearanceMode = Property(str, lambda self: self._appearance_mode, notify=changed)
+    statusText = Property(str, lambda self: self._status_text, notify=changed)
+    online = Property(bool, lambda self: self._online, notify=changed)
+    serverAlive = Property(bool, lambda self: self._server_alive, notify=changed)
+    fileAlive = Property(bool, lambda self: self._file_alive, notify=changed)
+    historyItems = Property("QVariantList", lambda self: self._history_items, notify=changed)
+    historyCount = Property(int, lambda self: self._history_count, notify=changed)
+    devices = Property("QVariantList", lambda self: self._devices, notify=changed)
+    outboxCount = Property(int, lambda self: self._outbox_count, notify=changed)
+    localName = Property(str, lambda self: self._local_name, notify=changed)
+    serverHost = Property(str, lambda self: self._server_host, notify=changed)
+    serverPort = Property(int, lambda self: self._server_port, notify=changed)
+    fileServerPort = Property(int, lambda self: self._file_server_port, notify=changed)
+    keyMasked = Property(str, lambda self: self._mask_key(), notify=changed)
+    textMode = Property(str, lambda self: self._text_mode, notify=changed)
+    fileMode = Property(str, lambda self: self._file_mode, notify=changed)
+    serverVersion = Property(str, lambda self: self._server_version, notify=changed)
+    addressesText = Property(str, lambda self: self._addresses_text, notify=changed)
+    latestSummary = Property(str, lambda self: self._latest_summary, notify=changed)
+    pairLink = Property(str, lambda self: self._pair_link, notify=changed)
+    qrSource = Property(str, lambda self: self._qr_source, notify=changed)
+    doctorItems = Property("QVariantList", lambda self: self._doctor_items, notify=changed)
+    doctorSummary = Property(str, lambda self: self._doctor_summary, notify=changed)
+    doctorRunning = Property(bool, lambda self: self._doctor_running, notify=changed)
+
+    def _mask_key(self):
+        if not self._key:
+            return "未填写"
+        if len(self._key) <= 2:
+            return "••"
+        return self._key[:1] + "••" + self._key[-1:]
