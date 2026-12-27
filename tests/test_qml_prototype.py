@@ -377,6 +377,8 @@ class TestQmlPrototype(unittest.TestCase):
             adapter.open_log_view("server")
             self.assertEqual(adapter.qml_window.property("activePage"), "logs")
             self.assertIn("adapter log", adapter.backend.logText)
+            adapter.open_downloads_view()
+            self.assertEqual(adapter.qml_window.property("activePage"), "downloads")
             adapter.hide_window()
             self.assertTrue(adapter.isHidden())
             adapter.qml_window.close()

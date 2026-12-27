@@ -364,6 +364,8 @@ class TrayManager(QObject):
         self.action_open_legacy.triggered.connect(self.open_legacy_window)
         self.action_fetch = menu.addAction("获取共享文件")
         self.action_fetch.triggered.connect(self.fetch_shared_file)
+        self.action_downloads = menu.addAction("下载记录")
+        self.action_downloads.triggered.connect(self.show_downloads_view)
         menu.addSeparator()
 
         self.action_client = menu.addAction("同步客户端")
@@ -515,6 +517,24 @@ class TrayManager(QObject):
         def action():
             self.window.show_window()
             self.window.open_log_view(source)
+
+        if threading.current_thread() is threading.main_thread():
+            action()
+        else:
+            post_to_main_thread_no_wait(action)
+
+    def show_downloads_view(self):
+        """从托盘直接打开下载记录：QML 窗口跳转到下载记录页，旧版窗口复用原弹窗。"""
+        if self.window is None:
+            return
+
+        def action():
+            if hasattr(self.window, "open_downloads_view"):
+                self.window.open_downloads_view()
+            else:
+                self.window.show_window()
+                if hasattr(self.window, "_show_download_records"):
+                    self.window._show_download_records()
 
         if threading.current_thread() is threading.main_thread():
             action()

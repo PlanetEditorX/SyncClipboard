@@ -86,6 +86,12 @@ class QmlMainWindow:
         self.backend.load_log(source)
         self.show_window()
 
+    def open_downloads_view(self):
+        if not self.ok:
+            return
+        self.qml_window.setProperty("activePage", "downloads")
+        self.show_window()
+
     def on_local_server_host_applied(self, host=None):
         if not self.ok:
             return

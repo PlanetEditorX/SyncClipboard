@@ -95,6 +95,7 @@ class TestTrayHasNoRepositoryEntry(unittest.TestCase):
                 "打开 SyncClipboard",
                 "旧版界面（PySide6）",
                 "获取共享文件",
+                "下载记录",
                 "同步客户端",
                 "本机服务器",
                 "重启程序",

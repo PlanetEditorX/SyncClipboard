@@ -661,10 +661,11 @@ Item {
                             { label: "打开下载目录", action: "downloads_folder", primary: false },
                             { label: "重启已启用服务", action: "restart", primary: false },
                             { label: "打开配置目录", action: "config_folder", primary: false },
-                            { label: "查看仓库", action: "repo", primary: false }
+                            { label: "查看仓库", action: "repo", primary: false },
+                            { label: "退出程序", action: "quit", primary: false }
                         ]
                         Rectangle {
-                            width: (parent.width - 40) / 5
+                            width: (parent.width - 50) / 6
                             height: 38
                             radius: 11
                             color: modelData.primary ? theme.accent : (actionMouse.hovered ? theme.accentSoft : theme.cardAlt)
@@ -688,6 +689,7 @@ Item {
                                     else if (modelData.action === "downloads_folder") backend.open_download_folder()
                                     else if (modelData.action === "restart") backend.restart_services()
                                     else if (modelData.action === "config_folder") backend.open_config_folder()
+                                    else if (modelData.action === "quit") backend.quit_app()
                                     else backend.open_repository()
                                 }
                             }
