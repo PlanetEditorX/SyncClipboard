@@ -39,20 +39,20 @@ class SyncService : Service(), MiniHttpServer.Listener {
     private var server: MiniHttpServer? = null
     private var config: AppConfig? = null
     private var initialized = false
-    private var clipboardManager: ClipboardManager? = null
-    private var lastClipboardAttempt = 0L
-    private var lastOverlayAt = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var screenOffIdle = false
     private var screenReceiverRegistered = false
-    private var clipboardListenerRegistered = false
 
-    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val current = config ?: return@OnPrimaryClipChangedListener
-        if (!current.autoClipboard || screenOffIdle) return@OnPrimaryClipChangedListener
-        worker.execute { syncClipboardChange() }
+    private val clipboardSync by lazy {
+        ClipboardSyncManager(
+            context = this,
+            configProvider = { config },
+            isScreenOffIdle = { screenOffIdle },
+            onClipboardText = { text, reason -> worker.execute { sendText(text, reason) } },
+            log = { message, isDebug -> AppState.log(this, message, isDebug) },
+        )
     }
 
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -110,9 +110,19 @@ class SyncService : Service(), MiniHttpServer.Listener {
             ACTION_DOWNLOAD_PENDING -> worker.execute { downloadPendingFiles() }
             ACTION_SYNC_CLIPBOARD -> {
                 if (Build.VERSION.SDK_INT >= 29 && Settings.canDrawOverlays(this)) {
-                    trySyncWithOverlay()
+                    clipboardSync.trySyncWithOverlay()
+                } else if (Build.VERSION.SDK_INT >= 29) {
+                    // Android 10+ 后台直接读剪贴板会被拒绝：用透明 Activity 取得焦点读取
+                    runCatching {
+                        startActivity(
+                            Intent(this, ClipboardHelperActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        AppState.log(this, "无法打开前台剪贴板读取窗口：${it.message}")
+                    }
                 } else {
-                    worker.execute { syncClipboardChange() }
+                    worker.execute { clipboardSync.syncClipboardChange() }
                 }
             }
         }
@@ -152,23 +162,13 @@ class SyncService : Service(), MiniHttpServer.Listener {
     private fun startActiveRuntime() {
         if (!initialized || screenOffIdle) return
         val loaded = config ?: return
-        if (clipboardManager == null) {
-            clipboardManager = getSystemService(ClipboardManager::class.java)
-        }
-        if (!clipboardListenerRegistered) {
-            clipboardManager?.addPrimaryClipChangedListener(clipboardListener)
-            clipboardListenerRegistered = true
-        }
+        clipboardSync.start()
         startLocalServer(loaded.localPort)
         if (loaded.keepAwake) acquireLocks()
     }
 
     private fun stopActiveRuntime() {
-        if (clipboardListenerRegistered) {
-            runCatching { clipboardManager?.removePrimaryClipChangedListener(clipboardListener) }
-            clipboardListenerRegistered = false
-        }
-        clipboardManager = null
+        clipboardSync.stop()
         server?.stop()
         server = null
         releaseLocks()
@@ -270,7 +270,7 @@ class SyncService : Service(), MiniHttpServer.Listener {
             AppState.log(this, "$reason 已跳过：当前处于息屏省电模式")
             return
         }
-        if (!force && isAlreadySyncedClipboard(text)) {
+        if (!force && clipboardSync.isAlreadySynced(text)) {
             AppState.log(this, "[忽略] $reason：剪贴板内容未变化", isDebug = true)
             return
         }
@@ -278,111 +278,12 @@ class SyncService : Service(), MiniHttpServer.Listener {
         val client = client() ?: return
         runCatching { client.sendText(text) }
             .onSuccess {
-                rememberSyncedClipboard(text)
+                clipboardSync.rememberSynced(text)
                 AppState.lastGlobalText = text
                 AppState.lastGlobalAt = SystemClock.elapsedRealtime()
                 AppState.log(this, "$reason：文字已同步（${text.length} 字符）")
             }
             .onFailure { AppState.log(this, "${reason}失败：${it.message}") }
-    }
-
-    private fun isAlreadySyncedClipboard(text: String): Boolean =
-        getSharedPreferences(CLIPBOARD_STATE_PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_SYNCED_CLIPBOARD, null) == text
-
-    private fun rememberSyncedClipboard(text: String) {
-        getSharedPreferences(CLIPBOARD_STATE_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_LAST_SYNCED_CLIPBOARD, text)
-            .apply()
-    }
-
-    private fun syncClipboardChange() {
-        if (screenOffIdle) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastClipboardAttempt < 350) return
-        lastClipboardAttempt = now
-        val manager = clipboardManager ?: return
-        val description = runCatching { manager.primaryClipDescription }.getOrNull()
-        
-        if (isRemoteClip(description)) {
-            AppState.log(this, "[调试] 剪贴板带有远程标记，跳过同步", isDebug = true)
-            return
-        }
-
-        val sensitive = if (Build.VERSION.SDK_INT >= 33) {
-            description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
-        } else {
-            description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
-        }
-        if (sensitive) {
-            AppState.log(this, "已跳过标记为敏感的剪贴板内容")
-            return
-        }
-        val clip = runCatching { manager.primaryClip }.getOrNull()
-        if (clip == null) {
-            if (Build.VERSION.SDK_INT >= 29 && Settings.canDrawOverlays(this)) {
-                trySyncWithOverlay()
-            } else if (!AppState.isAppInForeground) {
-                AppState.log(this, "后台读取受限，请授予悬浮窗权限或点击通知")
-            }
-            return
-        }
-        val text = runCatching { clip.getItemAt(0)?.coerceToText(this)?.toString() }
-            .getOrNull()
-            .orEmpty()
-        if (text.isBlank()) return
-        sendText(text, "剪贴板变化")
-    }
-
-    private fun trySyncWithOverlay() {
-        if (screenOffIdle) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastOverlayAt < 2000) return // 2秒频率限制，防止系统通知闪烁
-        lastOverlayAt = now
-
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val params = WindowManager.LayoutParams().apply {
-            width = 1
-            height = 1
-            type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or 
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-            format = android.graphics.PixelFormat.TRANSLUCENT
-            gravity = Gravity.TOP or Gravity.START
-            alpha = 0.01f 
-        }
-        
-        val view = View(this).apply {
-            isFocusable = true
-            isFocusableInTouchMode = true
-        }
-        
-        val handler = Handler(Looper.getMainLooper())
-        handler.post {
-            try {
-                wm.addView(view, params)
-                view.requestFocus()
-                handler.postDelayed({
-                    val manager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val clip = manager.primaryClip
-                    if (clip != null && clip.itemCount > 0) {
-                        if (!isRemoteClip(clip.description)) {
-                            val text = clip.getItemAt(0).coerceToText(this).toString()
-                            if (text.isNotEmpty()) {
-                                AppState.log(this, "[调试] 悬浮窗获取到剪贴板", isDebug = true)
-                                worker.execute { sendText(text, "无感同步") }
-                            }
-                        } else {
-                            AppState.log(this, "[调试] 悬浮窗检测到远程标记，忽略", isDebug = true)
-                        }
-                    }
-                    runCatching { wm.removeView(view) }
-                }, 200)
-            } catch (e: Exception) {
-                runCatching { wm.removeView(view) }
-            }
-        }
     }
 
     private fun uploadUris(uris: List<Uri>, uploadUrl: String, uploadClient: String) {
@@ -494,18 +395,8 @@ class SyncService : Service(), MiniHttpServer.Listener {
                 }.getOrDefault(text)
             }
             if (text.isEmpty()) return@execute
-            
-            rememberSyncedClipboard(text)
-            AppState.lastGlobalText = text
-            AppState.lastGlobalAt = SystemClock.elapsedRealtime()
-            
-            val clip = ClipData.newPlainText("SyncClipboard", text)
-            val extras = PersistableBundle().apply {
-                if (Build.VERSION.SDK_INT >= 34) putBoolean(ClipDescription.EXTRA_IS_REMOTE_DEVICE, true)
-                else putBoolean("android.content.extra.IS_REMOTE_DEVICE", true)
-            }
-            clip.description.extras = extras
-            clipboardManager?.setPrimaryClip(clip)
+
+            clipboardSync.applyRemoteText(text)
             if (id.isNotBlank()) statePrefs.edit().putString("lastRemoteId", id).apply()
             AppState.log(this, "已接收远程文字（${text.length} 字符）")
         }
@@ -580,15 +471,6 @@ class SyncService : Service(), MiniHttpServer.Listener {
 
     override fun onServerLog(message: String, isDebug: Boolean) {
         AppState.log(this, message, isDebug)
-    }
-
-    private fun isRemoteClip(desc: ClipDescription?): Boolean {
-        if (desc == null) return false
-        return if (Build.VERSION.SDK_INT >= 34) {
-            desc.extras?.getBoolean(ClipDescription.EXTRA_IS_REMOTE_DEVICE, false) == true
-        } else {
-            desc.extras?.getBoolean("android.content.extra.IS_REMOTE_DEVICE", false) == true
-        }
     }
 
     private fun client(): ProtocolClient? = config?.let { ProtocolClient(this, it) }
@@ -694,8 +576,6 @@ class SyncService : Service(), MiniHttpServer.Listener {
         const val EXTRA_UPLOAD_URL = "upload_url"
         const val EXTRA_UPLOAD_CLIENT = "upload_client"
         const val EXTRA_FORCE_SEND = "force_send"
-        private const val CLIPBOARD_STATE_PREFS = "syncclipboard_clipboard_state"
-        private const val KEY_LAST_SYNCED_CLIPBOARD = "last_synced_clipboard"
 
         fun startAction(context: Context, action: String, configure: (Intent.() -> Unit)? = null) {
             val intent = Intent(context, SyncService::class.java).setAction(action)

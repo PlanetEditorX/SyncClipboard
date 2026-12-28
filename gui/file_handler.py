@@ -13,6 +13,7 @@ from common.utils import (
     normalize_local_path,
 )
 from common.notification import show_notification_with_click
+from common import notification_policy
 from gui.qt_download_dialog import DownloadProgressDialog
 
 logger = logging.getLogger("gui")
@@ -67,6 +68,8 @@ class FileHandler:
         else:
             title = "文件已保存"
             msg = f"已在资源管理器中定位\n文件：{os.path.basename(target)}"
+        if not notification_policy.sync_file_allowed():
+            return
         try:
             show_notification_with_click(
                 title, msg, lambda: reveal_in_explorer(target)

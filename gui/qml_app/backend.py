@@ -16,6 +16,7 @@ from pathlib import Path
 import requests
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
+from common import cleanup_policy, notification_policy
 from common.folder_sync_utils import is_valid_folder_id
 from common.log_files import DEFAULT_SOURCE, LOG_SOURCES, read_log
 from common.updater import (
@@ -311,6 +312,16 @@ class Backend(QObject):
         self._file_ttl_minutes = "30"
         self._share_download_limit = "1"
         self._notify_remote_push = True
+        self._notify_text_sync = True
+        self._notify_file_sync = True
+        self._notify_client_online = True
+        self._notify_online_frequency = "always"
+        self._cleanup_history_count = 500
+        self._cleanup_history_days = 0
+        self._cleanup_logs_days = 0
+        self._cleanup_downloads_count = 200
+        self._cleanup_downloads_days = 0
+        self._last_log_cleanup = 0.0
         self._update_source = "direct"
         self._update_mirror_prefix = "https://gh-proxy.com"
         self._update_proxy = ""
@@ -360,6 +371,7 @@ class Backend(QObject):
         self._clients_summary = ""
 
         self._load_config()
+        self._load_policy_settings()
         if self.demo:
             self._manager_arg = None
             self._server_host = "192.168.1.24"
@@ -377,6 +389,15 @@ class Backend(QObject):
             self._file_ttl_minutes = "30"
             self._share_download_limit = "1"
             self._notify_remote_push = True
+            self._notify_text_sync = True
+            self._notify_file_sync = True
+            self._notify_client_online = True
+            self._notify_online_frequency = "always"
+            self._cleanup_history_count = 500
+            self._cleanup_history_days = 0
+            self._cleanup_logs_days = 0
+            self._cleanup_downloads_count = 200
+            self._cleanup_downloads_days = 0
             self._update_source = "direct"
             self._update_mirror_prefix = "https://gh-proxy.com"
             self._update_proxy = ""
@@ -439,6 +460,29 @@ class Backend(QObject):
             self.changed.emit()
 
     # ------------------------------------------------------------------ config
+    def _load_policy_settings(self):
+        try:
+            notify = notification_policy.load_settings()
+        except Exception:  # noqa: BLE001
+            notify = dict(notification_policy.DEFAULT_SETTINGS)
+        try:
+            cleanup = cleanup_policy.load_settings()
+        except Exception:  # noqa: BLE001
+            cleanup = dict(cleanup_policy.DEFAULT_SETTINGS)
+        self._notify_text_sync = bool(notify.get("text_sync", True))
+        self._notify_file_sync = bool(notify.get("file_sync", True))
+        self._notify_client_online = bool(notify.get("client_online", True))
+        self._notify_online_frequency = str(
+            notify.get("online_frequency") or "always"
+        )
+        self._cleanup_history_count = int(cleanup.get("history_keep_count", 500))
+        self._cleanup_history_days = int(cleanup.get("history_keep_days", 0))
+        self._cleanup_logs_days = int(cleanup.get("logs_keep_days", 0))
+        self._cleanup_downloads_count = int(
+            cleanup.get("downloads_keep_count", 200)
+        )
+        self._cleanup_downloads_days = int(cleanup.get("downloads_keep_days", 0))
+
     def _load_config(self):
         try:
             owner = getattr(self._manager_arg, "config", None)
@@ -648,6 +692,14 @@ class Backend(QObject):
     def refresh(self):
         if self.demo or self._busy:
             return
+        now = time.monotonic()
+        if now - self._last_log_cleanup >= 600:
+            self._last_log_cleanup = now
+            threading.Thread(
+                target=cleanup_policy.run_auto_log_cleanup,
+                name="qml-log-cleanup",
+                daemon=True,
+            ).start()
         self._busy = True
         threading.Thread(target=self._poll_worker, name="qml-proto-poll", daemon=True).start()
 
@@ -1019,6 +1071,103 @@ class Backend(QObject):
         self.toast.emit(message or "已取消")
         self.refresh()
         return True
+
+    @Slot(bool, bool, bool, str, result=bool)
+    def save_notification_settings(self, text_sync, file_sync, client_online, online_frequency):
+        values = {
+            "text_sync": bool(text_sync),
+            "file_sync": bool(file_sync),
+            "client_online": bool(client_online),
+            "online_frequency": str(online_frequency or "always"),
+        }
+        normalized = notification_policy.normalize_settings(values)
+        if not self.demo:
+            try:
+                normalized = notification_policy.save_settings(normalized)
+            except Exception as exc:  # noqa: BLE001
+                self.toast.emit(f"保存通知设置失败：{exc}")
+                return False
+        self._notify_text_sync = normalized["text_sync"]
+        self._notify_file_sync = normalized["file_sync"]
+        self._notify_client_online = normalized["client_online"]
+        self._notify_online_frequency = normalized["online_frequency"]
+        self.changed.emit()
+        self.toast.emit("通知设置已保存")
+        return True
+
+    @Slot(int, int, int, int, int, result=bool)
+    def save_cleanup_settings(
+        self, history_count, history_days, logs_days, downloads_count, downloads_days
+    ):
+        values = {
+            "history_keep_count": history_count,
+            "history_keep_days": history_days,
+            "logs_keep_days": logs_days,
+            "downloads_keep_count": downloads_count,
+            "downloads_keep_days": downloads_days,
+        }
+        normalized = cleanup_policy.normalize_settings(values)
+        if not self.demo:
+            try:
+                normalized = cleanup_policy.save_settings(normalized)
+            except Exception as exc:  # noqa: BLE001
+                self.toast.emit(f"保存清理设置失败：{exc}")
+                return False
+            try:
+                cleanup_policy.run_auto_log_cleanup()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                requests.post(
+                    f"{self._api_base()}/history/prune",
+                    headers={"key": self._key},
+                    timeout=REQUEST_TIMEOUT,
+                )
+            except requests.RequestException:
+                pass
+        self._cleanup_history_count = normalized["history_keep_count"]
+        self._cleanup_history_days = normalized["history_keep_days"]
+        self._cleanup_logs_days = normalized["logs_keep_days"]
+        self._cleanup_downloads_count = normalized["downloads_keep_count"]
+        self._cleanup_downloads_days = normalized["downloads_keep_days"]
+        self.changed.emit()
+        self.toast.emit("清理设置已保存")
+        if not self.demo:
+            self.refresh()
+        return True
+
+    @Slot()
+    def clear_downloads(self):
+        if self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作")
+            return
+        try:
+            resp = requests.post(
+                f"http://127.0.0.1:{self._file_server_port}/downloads/clear",
+                headers={"key": self._key},
+                timeout=REQUEST_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            self.toast.emit(f"清空下载记录失败：{exc}")
+            return
+        if resp.status_code != 200:
+            self.toast.emit(f"清空下载记录失败：HTTP {resp.status_code}")
+            return
+        self.toast.emit("已清空下载记录")
+        self.refresh()
+
+    @Slot()
+    def clear_logs(self):
+        if self.demo:
+            self.toast.emit("演示模式：仅展示界面，不执行此操作")
+            return
+        try:
+            cleared = cleanup_policy.clear_logs()
+        except Exception as exc:  # noqa: BLE001
+            self.toast.emit(f"清空日志失败：{exc}")
+            return
+        self.load_log(self._log_source)
+        self.toast.emit(f"已清空 {cleared} 个日志文件")
 
     @Slot()
     def clear_history(self):
@@ -1980,6 +2129,29 @@ class Backend(QObject):
     fileShareTtlMinutes = Property(str, lambda self: self._file_ttl_minutes, notify=changed)
     shareDownloadLimit = Property(str, lambda self: self._share_download_limit, notify=changed)
     notifyRemotePush = Property(bool, lambda self: self._notify_remote_push, notify=changed)
+    notifyTextSync = Property(bool, lambda self: self._notify_text_sync, notify=changed)
+    notifyFileSync = Property(bool, lambda self: self._notify_file_sync, notify=changed)
+    notifyClientOnline = Property(
+        bool, lambda self: self._notify_client_online, notify=changed
+    )
+    notifyOnlineFrequency = Property(
+        str, lambda self: self._notify_online_frequency, notify=changed
+    )
+    cleanupHistoryCount = Property(
+        int, lambda self: self._cleanup_history_count, notify=changed
+    )
+    cleanupHistoryDays = Property(
+        int, lambda self: self._cleanup_history_days, notify=changed
+    )
+    cleanupLogsDays = Property(
+        int, lambda self: self._cleanup_logs_days, notify=changed
+    )
+    cleanupDownloadsCount = Property(
+        int, lambda self: self._cleanup_downloads_count, notify=changed
+    )
+    cleanupDownloadsDays = Property(
+        int, lambda self: self._cleanup_downloads_days, notify=changed
+    )
     updateSource = Property(str, lambda self: self._update_source, notify=changed)
     updateMirrorPrefix = Property(str, lambda self: self._update_mirror_prefix, notify=changed)
     updateProxy = Property(str, lambda self: self._update_proxy, notify=changed)

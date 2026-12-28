@@ -78,6 +78,8 @@ class MainActivity : AppCompatActivity() {
     private var running by mutableStateOf(false)
     private var runningDetail by mutableStateOf("")
     private var logText by mutableStateOf("")
+    private var showOnboarding by mutableStateOf(false)
+    private var permissionVersion by mutableStateOf(0)
     private val networkExecutor = Executors.newSingleThreadExecutor()
 
     private val stateReceiver = object : BroadcastReceiver() {
@@ -110,6 +112,7 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            permissionVersion++
             if (!granted) toast("未授予通知权限，后台状态可能不完整")
         }
 
@@ -165,75 +168,108 @@ class MainActivity : AppCompatActivity() {
         val loadedConfig = AppConfig.load(this)
         configState = loadedConfig
         selectedTreeUri = loadedConfig.downloadTreeUri
+        showOnboarding = !loadedConfig.onboardingCompleted
         handlePairUri(intent?.data)
         refreshState()
+
+        val openScanPairing: () -> Unit = {
+            val options = ScanOptions()
+            options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            options.setPrompt("对准电脑面板上的扫码配对二维码")
+            options.setBeepEnabled(false)
+            options.setOrientationLocked(true)
+            options.setBarcodeImageEnabled(false)
+            qrScanLauncher.launch(options)
+        }
+        val openAccessibilitySettings: () -> Unit = {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        val openOverlaySettings: () -> Unit = {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + packageName),
+                ),
+            )
+        }
+        val openBatterySettings: () -> Unit = {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
 
         setContent {
             val config = configState
             if (config != null) {
                 SyncClipboardTheme {
-                    SyncClipboardScreen(
-                        initialConfig = config,
-                        downloadFolder = selectedTreeUri,
-                        isRunning = running,
-                        runningDetail = runningDetail,
-                        logs = logText,
-                        onSaveAndStart = { candidate ->
-                            if (saveConfig(candidate)) {
-                                SyncService.startAction(this, SyncService.ACTION_RESTART)
-                            }
-                        },
-                        onStop = {
-                            SyncService.startAction(this, SyncService.ACTION_STOP)
-                        },
-                        onSendText = { text, candidate ->
-                            if (text.isBlank()) {
-                                toast("请输入要发送的文字")
-                            } else if (saveConfig(candidate)) {
-                                SyncService.startAction(this, SyncService.ACTION_SEND_TEXT) {
-                                    putExtra(SyncService.EXTRA_TEXT, text)
+                    if (showOnboarding) {
+                        OnboardingScreen(
+                            initialConfig = config,
+                            permissionVersion = permissionVersion,
+                            onScanPairing = openScanPairing,
+                            onOpenAccessibility = openAccessibilitySettings,
+                            onOpenOverlay = openOverlaySettings,
+                            onRequestNotification = ::requestNotificationPermissionIfNeeded,
+                            onOpenBatterySettings = openBatterySettings,
+                            onComplete = { candidate ->
+                                if (saveConfig(candidate.copy(onboardingCompleted = true))) {
+                                    showOnboarding = false
+                                    SyncService.startAction(this, SyncService.ACTION_RESTART)
                                 }
-                            }
-                        },
-                        onSendClipboard = { candidate ->
-                            if (saveConfig(candidate)) sendCurrentClipboard()
-                        },
-                        onPickFiles = { candidate ->
-                            if (saveConfig(candidate)) filePicker.launch(arrayOf("*/*"))
-                        },
-                        onPickFolder = { folderPicker.launch(null) },
-                        onScanPairing = {
-                            val options = ScanOptions()
-                            options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            options.setPrompt("对准电脑面板上的扫码配对二维码")
-                            options.setBeepEnabled(false)
-                            options.setOrientationLocked(true)
-                            options.setBarcodeImageEnabled(false)
-                            qrScanLauncher.launch(options)
-                        },
-                        onOpenAccessibility = {
-                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        },
-                        onOpenOverlay = {
-                            startActivity(
-                                Intent(
-                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    Uri.parse("package:" + packageName),
-                                ),
-                            )
-                        },
-                        onOpenBatterySettings = {
-                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                        },
-                        onDebugModeChanged = ::setDebugMode,
-                        onClearLogs = { AppState.clearLogs(this) },
-                    )
+                            },
+                            onSkip = {
+                                val saved = AppConfig.load(this).copy(onboardingCompleted = true)
+                                AppConfig.save(this, saved)
+                                configState = saved
+                                showOnboarding = false
+                                if (saved.autoStart) {
+                                    SyncService.startAction(this, SyncService.ACTION_START)
+                                }
+                            },
+                        )
+                    } else {
+                        SyncClipboardScreen(
+                            initialConfig = config,
+                            downloadFolder = selectedTreeUri,
+                            isRunning = running,
+                            runningDetail = runningDetail,
+                            logs = logText,
+                            onSaveAndStart = { candidate ->
+                                if (saveConfig(candidate)) {
+                                    SyncService.startAction(this, SyncService.ACTION_RESTART)
+                                }
+                            },
+                            onStop = {
+                                SyncService.startAction(this, SyncService.ACTION_STOP)
+                            },
+                            onSendText = { text, candidate ->
+                                if (text.isBlank()) {
+                                    toast("请输入要发送的文字")
+                                } else if (saveConfig(candidate)) {
+                                    SyncService.startAction(this, SyncService.ACTION_SEND_TEXT) {
+                                        putExtra(SyncService.EXTRA_TEXT, text)
+                                    }
+                                }
+                            },
+                            onSendClipboard = { candidate ->
+                                if (saveConfig(candidate)) sendCurrentClipboard()
+                            },
+                            onPickFiles = { candidate ->
+                                if (saveConfig(candidate)) filePicker.launch(arrayOf("*/*"))
+                            },
+                            onPickFolder = { folderPicker.launch(null) },
+                            onScanPairing = openScanPairing,
+                            onOpenAccessibility = openAccessibilitySettings,
+                            onOpenOverlay = openOverlaySettings,
+                            onOpenBatterySettings = openBatterySettings,
+                            onOpenGuide = { showOnboarding = true },
+                            onDebugModeChanged = ::setDebugMode,
+                            onClearLogs = { AppState.clearLogs(this) },
+                        )
+                    }
                 }
             }
         }
 
-        requestNotificationPermissionIfNeeded()
-        if (loadedConfig.autoStart) {
+        if (loadedConfig.onboardingCompleted && loadedConfig.autoStart) {
             SyncService.startAction(this, SyncService.ACTION_START)
         }
         ContextCompat.registerReceiver(
@@ -247,6 +283,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         AppState.isAppInForeground = true
+        permissionVersion++
         refreshState()
     }
 
@@ -369,7 +406,7 @@ class MainActivity : AppCompatActivity() {
 }
 
 @Composable
-private fun SyncClipboardTheme(content: @Composable () -> Unit) {
+internal fun SyncClipboardTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val useDarkTheme = isSystemInDarkTheme()
     val colors = when {
@@ -406,6 +443,7 @@ private fun SyncClipboardScreen(
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenGuide: () -> Unit,
     onDebugModeChanged: (Boolean) -> Unit,
     onClearLogs: () -> Unit,
 ) {
@@ -443,6 +481,7 @@ private fun SyncClipboardScreen(
         debugMode = debugMode,
         notificationTimeoutSeconds = notificationTimeout.toIntOrNull() ?: -1,
         screenOffPowerSave = screenOffPowerSave,
+        onboardingCompleted = initialConfig.onboardingCompleted,
     )
 
     Column(
@@ -635,7 +674,13 @@ private fun SyncClipboardScreen(
                 onClick = onOpenBatterySettings,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("加入电池优化白名单")
+                Text("电池优化设置")
+            }
+            OutlinedButton(
+                onClick = onOpenGuide,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("重新查看使用引导")
             }
         }
 

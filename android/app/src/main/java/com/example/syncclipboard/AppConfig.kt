@@ -17,6 +17,7 @@ data class AppConfig(
     val debugMode: Boolean,
     val notificationTimeoutSeconds: Int,
     val screenOffPowerSave: Boolean,
+    val onboardingCompleted: Boolean = false,
 ) {
     fun endpoint(path: String): String = serverUrl.trimEnd('/') + "/" + path.trimStart('/')
 
@@ -45,6 +46,7 @@ data class AppConfig(
                 debugMode = p.getBoolean("debugMode", false),
                 notificationTimeoutSeconds = p.getInt("notificationTimeoutSeconds", 60).coerceIn(0, 86400),
                 screenOffPowerSave = p.getBoolean("screenOffPowerSave", false),
+                onboardingCompleted = p.getBoolean("onboardingCompleted", false),
             )
         }
 
@@ -64,6 +66,7 @@ data class AppConfig(
                 .putBoolean("debugMode", config.debugMode)
                 .putInt("notificationTimeoutSeconds", config.notificationTimeoutSeconds.coerceIn(0, 86400))
                 .putBoolean("screenOffPowerSave", config.screenOffPowerSave)
+                .putBoolean("onboardingCompleted", config.onboardingCompleted)
                 .apply()
         }
     }

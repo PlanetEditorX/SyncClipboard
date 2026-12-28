@@ -16,6 +16,7 @@ from common.utils import (
     request_key_matches,
 )
 from common.notification import show_notification_with_click
+from common import cleanup_policy, notification_policy
 from common.transfer_integrity import (
     parse_content_range,
     resumable_error_payload,
@@ -46,7 +47,7 @@ COMPLETED_GRACE_SECONDS = 2
 EXHAUSTED_GRACE_SECONDS = 30
 EXHAUSTED_SWEEP_SECONDS = 3
 # 下载记录只留在内存（客户端重启即清空），避免把设备 IP 长期写进磁盘
-DOWNLOAD_RECORD_LIMIT = 200
+DOWNLOAD_RECORD_LIMIT = 1000
 
 logger = logging.getLogger("client")
 
@@ -287,6 +288,11 @@ class FileServer:
                 "message": "已停止传输并取消共享" if stopped else "已取消共享",
             })
 
+        @self.app.route("/downloads/clear", methods=["POST"])
+        def clear_download_records():
+            self.clear_download_records()
+            return jsonify({"status": "ok", "message": "已清空下载记录"})
+
         @self.app.route("/update/current_latest", methods=["POST"])
         def update_client_latest():
             data = request.get_json()
@@ -391,11 +397,12 @@ class FileServer:
             source = unquote(request.headers.get("source", ""))
             msg = f"来源：{source}\n文件：{filename}\n保存：{save_file_path}"
             # 点击通知直接在资源管理器里选中刚收到的文件，省得自己去找
-            show_notification_with_click(
-                "手机文件已保存",
-                msg + "\n点击打开所在文件夹",
-                lambda p=save_file_path: reveal_in_explorer(p),
-            )
+            if notification_policy.sync_file_allowed():
+                show_notification_with_click(
+                    "手机文件已保存",
+                    msg + "\n点击打开所在文件夹",
+                    lambda p=save_file_path: reveal_in_explorer(p),
+                )
             return jsonify({
                 "status": "ok",
                 "message": "文件上传成功",
@@ -810,7 +817,16 @@ class FileServer:
 
     def _recent_records(self):
         with self._shared_files_lock:
+            self._download_records = deque(
+                cleanup_policy.prune_download_records(list(self._download_records)),
+                maxlen=DOWNLOAD_RECORD_LIMIT,
+            )
             return list(reversed(self._download_records))
+
+    def clear_download_records(self):
+        with self._shared_files_lock:
+            self._download_records.clear()
+            self._bytes_sent_total = 0
 
     def _transfer_progress(self):
         """每个 (共享, 设备) 会话实际发出的字节 / 预期总字节。
@@ -869,6 +885,10 @@ class FileServer:
                 sent = sum(delivered.get(rel, 0) for rel in expected)
             if total is None:
                 total = sum(expected.values())
+            self._download_records = deque(
+                cleanup_policy.prune_download_records(list(self._download_records)),
+                maxlen=DOWNLOAD_RECORD_LIMIT,
+            )
             record = {
                 "at": at,
                 "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)),
@@ -888,6 +908,10 @@ class FileServer:
                 else min(100, round(sent * 100 / total)),
             }
             self._download_records.append(record)
+            self._download_records = deque(
+                cleanup_policy.prune_download_records(list(self._download_records)),
+                maxlen=DOWNLOAD_RECORD_LIMIT,
+            )
         limit_text = "不限制" if self.download_limit == 0 else self.download_limit
         logger.info(
             "下载记录 | %s | %s | %s | %s | 已完成%s/%s次 | %s/%s | %s",

@@ -217,24 +217,6 @@ Item {
                 }
             }
 
-            Rectangle {
-                width: parent.width
-                height: 76
-                radius: 18
-                color: theme.cardAlt
-                border.width: 1
-                border.color: theme.border
-                Text { x: 20; y: 13; text: "设备权限与能力协商（规划中）"; color: theme.text; font.pixelSize: 13; font.weight: Font.DemiBold; font.family: theme.fontFamily }
-                Text {
-                    x: 20; y: 37
-                    width: parent.width - 40
-                    text: "参考 NectarLink 的 Capability Matrix：后续可为每台设备单独控制文字 / 文件 / 目录共享权限，并显示当前连接具备的能力。"
-                    color: theme.muted
-                    font.pixelSize: 12
-                    font.family: theme.fontFamily
-                    wrapMode: Text.WordWrap
-                }
-            }
         }
     }
 }

@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 
+from common import cleanup_policy
 from common.utils import BASE_DIR
 
 HISTORY_FILE = BASE_DIR / "latest" / "sync_history.json"
@@ -187,6 +188,7 @@ def record(item):
         items.append(entry)
         if len(items) > MAX_RECORDS:
             items = items[-MAX_RECORDS:]
+        items = cleanup_policy.prune_history_items(items)
         _save(items)
     return True
 
@@ -259,3 +261,14 @@ def count():
 def clear():
     with _LOCK:
         _save(_empty())
+
+
+def prune():
+    """按清理策略裁剪现有历史，返回删除条数。"""
+    with _LOCK:
+        items = _load()
+        kept = cleanup_policy.prune_history_items(items)
+        removed = len(items) - len(kept)
+        if removed > 0:
+            _save(kept)
+        return removed

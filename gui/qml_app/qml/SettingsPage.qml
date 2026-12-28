@@ -175,6 +175,75 @@ Item {
         }
     }
 
+    component ToggleRow: Item {
+        id: row
+        property string label: ""
+        property bool checked: false
+        signal toggled()
+        width: parent ? parent.width : 300
+        height: 30
+        Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: row.label
+            color: theme.text
+            font.pixelSize: 12
+            font.family: theme.fontFamily
+        }
+        Rectangle {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            width: 44; height: 25; radius: 13
+            color: row.checked ? theme.accent : theme.faint
+            Rectangle {
+                x: row.checked ? parent.width - 22 : 3
+                anchors.verticalCenter: parent.verticalCenter
+                width: 19; height: 19; radius: 10; color: "#ffffff"
+                Behavior on x { NumberAnimation { duration: 120 } }
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: row.toggled()
+        }
+    }
+
+    component OptionPills: Flow {
+        id: pills
+        property var options: []
+        property string current: ""
+        signal picked(string value)
+        spacing: 6
+        Repeater {
+            model: pills.options
+            Rectangle {
+                width: optionLabel.implicitWidth + 20
+                height: 28
+                radius: 8
+                color: pills.current === String(modelData.value) ? theme.accent : theme.cardAlt
+                border.width: 1
+                border.color: pills.current === String(modelData.value) ? theme.accent : theme.border
+                Text {
+                    id: optionLabel
+                    anchors.centerIn: parent
+                    text: modelData.label
+                    color: pills.current === String(modelData.value)
+                           ? (theme.dark ? "#0a1220" : "#ffffff")
+                           : theme.muted
+                    font.pixelSize: 11
+                    font.weight: pills.current === String(modelData.value) ? Font.DemiBold : Font.Normal
+                    font.family: theme.fontFamily
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: pills.picked(String(modelData.value))
+                }
+            }
+        }
+    }
+
     Flickable {
         anchors.fill: parent
         contentWidth: width
@@ -408,6 +477,283 @@ Item {
                         }
                         Text { anchors.centerIn: parent; text: "保存更新源"; color: "#ffffff"; font.pixelSize: 12; font.weight: Font.DemiBold; font.family: theme.fontFamily }
                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.saveUpdateSource() }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: notifyColumn.height + 88
+                radius: 18
+                color: theme.card
+                border.width: 1
+                border.color: theme.border
+                Text { x: 20; y: 18; text: "通知管理"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
+                Text {
+                    anchors.right: parent.right; anchors.rightMargin: 20; y: 19
+                    text: "修改后立即生效，无需重启服务"
+                    color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily
+                }
+                Column {
+                    id: notifyColumn
+                    x: 20; y: 52
+                    width: parent.width - 40
+                    spacing: 12
+                    ToggleRow {
+                        label: "文字同步通知"
+                        checked: page.backend ? page.backend.notifyTextSync : true
+                        onToggled: {
+                            if (!page.backend) return
+                            page.backend.save_notification_settings(
+                                !page.backend.notifyTextSync,
+                                page.backend.notifyFileSync,
+                                page.backend.notifyClientOnline,
+                                page.backend.notifyOnlineFrequency
+                            )
+                        }
+                    }
+                    ToggleRow {
+                        label: "文件同步与保存通知"
+                        checked: page.backend ? page.backend.notifyFileSync : true
+                        onToggled: {
+                            if (!page.backend) return
+                            page.backend.save_notification_settings(
+                                page.backend.notifyTextSync,
+                                !page.backend.notifyFileSync,
+                                page.backend.notifyClientOnline,
+                                page.backend.notifyOnlineFrequency
+                            )
+                        }
+                    }
+                    ToggleRow {
+                        label: "设备上线通知"
+                        checked: page.backend ? page.backend.notifyClientOnline : true
+                        onToggled: {
+                            if (!page.backend) return
+                            page.backend.save_notification_settings(
+                                page.backend.notifyTextSync,
+                                page.backend.notifyFileSync,
+                                !page.backend.notifyClientOnline,
+                                page.backend.notifyOnlineFrequency
+                            )
+                        }
+                    }
+                    Column {
+                        width: parent.width
+                        spacing: 5
+                        Text {
+                            text: "设备上线通知频率（锁屏断开重连时用于限流）"
+                            color: theme.muted
+                            font.pixelSize: 11
+                            font.family: theme.fontFamily
+                        }
+                        OptionPills {
+                            width: parent.width
+                            options: [
+                                { label: "每次上线都通知", value: "always" },
+                                { label: "每小时最多一次", value: "hourly" },
+                                { label: "每天最多一次", value: "daily" }
+                            ]
+                            current: page.backend ? page.backend.notifyOnlineFrequency : "always"
+                            onPicked: function (value) {
+                                if (!page.backend) return
+                                page.backend.save_notification_settings(
+                                    page.backend.notifyTextSync,
+                                    page.backend.notifyFileSync,
+                                    page.backend.notifyClientOnline,
+                                    value
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
+                height: cleanupColumn.height + 88
+                radius: 18
+                color: theme.card
+                border.width: 1
+                border.color: theme.border
+                Text { x: 20; y: 18; text: "记录与日志清理"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
+                Text {
+                    anchors.right: parent.right; anchors.rightMargin: 20; y: 19
+                    text: "自动清理按条数/天数裁剪；也可立即手动清空"
+                    color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily
+                }
+                Column {
+                    id: cleanupColumn
+                    x: 20; y: 52
+                    width: parent.width - 40
+                    spacing: 12
+                    Column {
+                        width: parent.width
+                        spacing: 5
+                        Text { text: "时间线 · 只保留最新条数"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                        OptionPills {
+                            width: parent.width
+                            options: [
+                                { label: "不限", value: "0" },
+                                { label: "10 次", value: "10" },
+                                { label: "50 次", value: "50" },
+                                { label: "100 次", value: "100" },
+                                { label: "200 次", value: "200" },
+                                { label: "500 次", value: "500" }
+                            ]
+                            current: page.backend ? String(page.backend.cleanupHistoryCount) : "500"
+                            onPicked: function (value) {
+                                if (!page.backend) return
+                                page.backend.save_cleanup_settings(
+                                    parseInt(value),
+                                    page.backend.cleanupHistoryDays,
+                                    page.backend.cleanupLogsDays,
+                                    page.backend.cleanupDownloadsCount,
+                                    page.backend.cleanupDownloadsDays
+                                )
+                            }
+                        }
+                    }
+                    Column {
+                        width: parent.width
+                        spacing: 5
+                        Text { text: "时间线 · 只保留最近时间"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                        OptionPills {
+                            width: parent.width
+                            options: [
+                                { label: "不限", value: "0" },
+                                { label: "1 天", value: "1" },
+                                { label: "3 天", value: "3" },
+                                { label: "5 天", value: "5" },
+                                { label: "7 天", value: "7" },
+                                { label: "15 天", value: "15" },
+                                { label: "1 个月", value: "30" },
+                                { label: "2 个月", value: "60" },
+                                { label: "3 个月", value: "90" }
+                            ]
+                            current: page.backend ? String(page.backend.cleanupHistoryDays) : "0"
+                            onPicked: function (value) {
+                                if (!page.backend) return
+                                page.backend.save_cleanup_settings(
+                                    page.backend.cleanupHistoryCount,
+                                    parseInt(value),
+                                    page.backend.cleanupLogsDays,
+                                    page.backend.cleanupDownloadsCount,
+                                    page.backend.cleanupDownloadsDays
+                                )
+                            }
+                        }
+                    }
+                    Column {
+                        width: parent.width
+                        spacing: 5
+                        Text { text: "同步日志 · 只保留最近时间"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                        OptionPills {
+                            width: parent.width
+                            options: [
+                                { label: "不限", value: "0" },
+                                { label: "1 天", value: "1" },
+                                { label: "3 天", value: "3" },
+                                { label: "5 天", value: "5" },
+                                { label: "7 天", value: "7" },
+                                { label: "15 天", value: "15" },
+                                { label: "1 个月", value: "30" },
+                                { label: "2 个月", value: "60" },
+                                { label: "3 个月", value: "90" }
+                            ]
+                            current: page.backend ? String(page.backend.cleanupLogsDays) : "0"
+                            onPicked: function (value) {
+                                if (!page.backend) return
+                                page.backend.save_cleanup_settings(
+                                    page.backend.cleanupHistoryCount,
+                                    page.backend.cleanupHistoryDays,
+                                    parseInt(value),
+                                    page.backend.cleanupDownloadsCount,
+                                    page.backend.cleanupDownloadsDays
+                                )
+                            }
+                        }
+                    }
+                    Column {
+                        width: parent.width
+                        spacing: 5
+                        Text { text: "下载记录 · 只保留最新条数"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                        OptionPills {
+                            width: parent.width
+                            options: [
+                                { label: "不限", value: "0" },
+                                { label: "10 次", value: "10" },
+                                { label: "50 次", value: "50" },
+                                { label: "100 次", value: "100" },
+                                { label: "200 次", value: "200" },
+                                { label: "500 次", value: "500" }
+                            ]
+                            current: page.backend ? String(page.backend.cleanupDownloadsCount) : "200"
+                            onPicked: function (value) {
+                                if (!page.backend) return
+                                page.backend.save_cleanup_settings(
+                                    page.backend.cleanupHistoryCount,
+                                    page.backend.cleanupHistoryDays,
+                                    page.backend.cleanupLogsDays,
+                                    parseInt(value),
+                                    page.backend.cleanupDownloadsDays
+                                )
+                            }
+                        }
+                    }
+                    Column {
+                        width: parent.width
+                        spacing: 5
+                        Text { text: "下载记录 · 只保留最近时间"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                        OptionPills {
+                            width: parent.width
+                            options: [
+                                { label: "不限", value: "0" },
+                                { label: "1 天", value: "1" },
+                                { label: "3 天", value: "3" },
+                                { label: "5 天", value: "5" },
+                                { label: "7 天", value: "7" },
+                                { label: "15 天", value: "15" },
+                                { label: "1 个月", value: "30" },
+                                { label: "2 个月", value: "60" },
+                                { label: "3 个月", value: "90" }
+                            ]
+                            current: page.backend ? String(page.backend.cleanupDownloadsDays) : "0"
+                            onPicked: function (value) {
+                                if (!page.backend) return
+                                page.backend.save_cleanup_settings(
+                                    page.backend.cleanupHistoryCount,
+                                    page.backend.cleanupHistoryDays,
+                                    page.backend.cleanupLogsDays,
+                                    page.backend.cleanupDownloadsCount,
+                                    parseInt(value)
+                                )
+                            }
+                        }
+                    }
+                    Row {
+                        spacing: 10
+                        Rectangle {
+                            width: 116; height: 34; radius: 10
+                            color: clearTimelineMouse.hovered ? theme.accentSoft : theme.cardAlt
+                            border.width: 1; border.color: theme.border
+                            Text { anchors.centerIn: parent; text: "清空时间线"; color: theme.accentStrong; font.pixelSize: 12; font.family: theme.fontFamily }
+                            MouseArea { id: clearTimelineMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (page.backend) page.backend.clear_history() }
+                        }
+                        Rectangle {
+                            width: 128; height: 34; radius: 10
+                            color: clearLogsMouse.hovered ? theme.accentSoft : theme.cardAlt
+                            border.width: 1; border.color: theme.border
+                            Text { anchors.centerIn: parent; text: "清空同步日志"; color: theme.accentStrong; font.pixelSize: 12; font.family: theme.fontFamily }
+                            MouseArea { id: clearLogsMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (page.backend) page.backend.clear_logs() }
+                        }
+                        Rectangle {
+                            width: 128; height: 34; radius: 10
+                            color: clearDownloadsMouse.hovered ? theme.accentSoft : theme.cardAlt
+                            border.width: 1; border.color: theme.border
+                            Text { anchors.centerIn: parent; text: "清空下载记录"; color: theme.accentStrong; font.pixelSize: 12; font.family: theme.fontFamily }
+                            MouseArea { id: clearDownloadsMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: if (page.backend) page.backend.clear_downloads() }
+                        }
                     }
                 }
             }

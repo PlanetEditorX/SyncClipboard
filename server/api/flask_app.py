@@ -64,6 +64,7 @@ from common.transfer_integrity import (
 from common.utils import (BASE_DIR, get_default_server_host, isExpired,
                           fix_mojibake_filename, request_key_matches)
 from common.notification import show_notification
+from common import notification_policy
 
 # ---------- 日志：不再配置 handler，交给 run.py 统一处理 ----------
 logger = logging.getLogger(__name__)   # 使用模块级 logger，会自动继承根 logger 的 handler
@@ -1955,7 +1956,8 @@ def upload_file():
     source = unquote(request.headers.get("source", ""))
     touch_client(request.remote_addr, source, get_os_type(request.headers.get("User-Agent", "")))
     msg = f"来源：{source}\n文件：{filename}\n保存：{save_path}"
-    show_notification("手机文件已保存", msg)
+    if notification_policy.sync_file_allowed():
+        show_notification("手机文件已保存", msg)
     return jsonify({
         "status": "ok",
         "message": "文件上传成功",
@@ -2146,6 +2148,14 @@ def clear_history():
     return jsonify({"status": "ok"}), 200
 
 
+@app.route('/history/prune', methods=['POST'])
+def prune_history():
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    removed = sync_history.prune()
+    return jsonify({"status": "ok", "removed": removed}), 200
+
+
 @app.route('/diagnostics', methods=['GET'])
 def diagnostics():
     """连接诊断：一次返回服务端基础信息与配置体检结果（需鉴权）。"""
@@ -2288,8 +2298,12 @@ def register():
     is_new = add_or_update_client(ip, port, local_name, os)
     msg = f"客户端 {local_name}({ip}) 已连接。"
     logging.info(msg)
-    # 不是本地的客户端才显示注册
-    if ip != "127.0.0.1" and local_name != computer_name:
+    # 不是本地的客户端才显示注册；按通知频率设置限流
+    if (
+        ip != "127.0.0.1"
+        and local_name != computer_name
+        and notification_policy.allow_client_online(local_name, ip)
+    ):
         show_notification("发现客户端", msg)
     return jsonify({
         "status": "ok",

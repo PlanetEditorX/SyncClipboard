@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from common.utils import SAFE_POST
 from common.notification import show_notification, show_notification_with_click
 from common.notify_ledger import claim as claim_notification
+from common import notification_policy
 from common.sync_modes import is_receive_allowed
 from server.core.file_latest import is_file_record_expired
 
@@ -107,8 +108,8 @@ class ClipboardHandler:
                     )
                     return
 
-                if not self._notify_enabled():
-                    logger.info("「服务器派发时也弹通知」已关闭，仅同步不提醒")
+                if not self._notify_enabled() or not notification_policy.sync_text_allowed():
+                    logger.info("文字同步通知已关闭，仅同步不提醒")
                     return
 
                 # 客户端进程收到服务器派发时也会弹；两个进程共用这个账本，
@@ -168,7 +169,12 @@ class ClipboardHandler:
                             msg += f"来源：{source}\n文件：{name}"
                         else:
                             msg += f"\n文件：{name}"
-            if name_list and msg and self._notify_enabled():
+            if (
+                name_list
+                and msg
+                and self._notify_enabled()
+                and notification_policy.sync_file_allowed()
+            ):
                 def download_callback():
                     threading.Thread(
                         target=self.tray_manager.file_handler.fetch_file_with_progress,

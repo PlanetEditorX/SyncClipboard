@@ -15,6 +15,7 @@ from pathlib import Path
 from datetime import datetime
 from common.notification import show_confirm_notification, show_notification
 from common.notify_ledger import claim as claim_notification
+from common import notification_policy
 from common.utils import BASE_DIR, SAFE_POST
 from client.folder_manifest import (
     MANIFEST_MAX_ENTRIES,
@@ -487,6 +488,8 @@ class SyncClient:
         和 GUI 那条路径共用通知账本：同一条记录谁先弹谁占位，另一边跳过。
         """
         if not self.notify_remote_push:
+            return
+        if not notification_policy.sync_text_allowed():
             return
         if not claim_notification(f"text:{item_id}"):
             logger.info("GUI 已提醒过这条，跳过弹窗: %s", item_id)
