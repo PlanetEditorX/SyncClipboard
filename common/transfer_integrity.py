@@ -146,3 +146,13 @@ def write_resumable(path, data, content_range=None, expected_sha256=None):
         "sha256": digest,
         "path": str(target),
     }
+
+
+def resumable_error_payload(result):
+    """把 write_resumable 的失败结果整理成可让客户端续传的 JSON。"""
+    payload = {"status": "error", "message": result.get("message") or "上传失败"}
+    if result.get("next_offset") is not None:
+        payload["received"] = result.get("received")
+        payload["next_offset"] = result["next_offset"]
+        payload["total"] = result.get("total")
+    return payload

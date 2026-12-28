@@ -323,6 +323,69 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
             put("source", encodedSource)
             if (targetName.isNotBlank()) put("target", encodedTarget)
         }
+        if (length <= 0L) {
+            return uploadUnchunked(url, filename, mimeType, length, headers, input)
+        }
+        var offset = 0L
+        var failures = 0
+        var offsetResets = 0
+        while (offset < length) {
+            val chunkSize = minOf(UPLOAD_CHUNK_SIZE.toLong(), length - offset).toInt()
+            val end = offset + chunkSize - 1
+            val chunkHeaders = headers + mapOf("Content-Range" to "bytes $offset-$end/$length")
+            val result: HttpResult
+            try {
+                result = uploadChunk(url, chunkHeaders, mimeType, input, offset, chunkSize)
+            } catch (exc: IOException) {
+                failures += 1
+                if (failures > UPLOAD_MAX_RETRIES) throw exc
+                AppState.log(context, "上传中断，将从 $offset 续传（第 $failures 次重试）：${exc.message}")
+                Thread.sleep(300L * failures)
+                continue
+            }
+            if (result.code == 202) {
+                val next = parseNextOffset(result.body) ?: (offset + chunkSize)
+                offset = next
+                failures = 0
+                continue
+            }
+            if (result.code in 200..299) {
+                AppState.log(context, "[调试] 文件上传响应 ${result.code}: ${result.body.take(500)}", isDebug = true)
+                return result
+            }
+            val next = parseNextOffset(result.body)
+            if (result.code in 400..499 && next != null && next != offset) {
+                if (next < offset) {
+                    offsetResets += 1
+                    if (offsetResets > UPLOAD_MAX_RETRIES) {
+                        throw IOException("服务端续传偏移反复回退：HTTP ${result.code}: ${result.body.take(500)}")
+                    }
+                } else {
+                    offsetResets = 0
+                }
+                AppState.log(context, "服务端期望偏移 $next，校准后继续上传")
+                offset = next
+                failures = 0
+                continue
+            }
+            if (result.code >= 500 && failures < UPLOAD_MAX_RETRIES) {
+                failures += 1
+                Thread.sleep(300L * failures)
+                continue
+            }
+            throw IOException("HTTP ${result.code}: ${result.body.take(500)}")
+        }
+        throw IOException("服务端未确认上传完成，停止在偏移 $offset/$length")
+    }
+
+    private fun uploadUnchunked(
+        url: String,
+        filename: String,
+        mimeType: String,
+        length: Long,
+        headers: Map<String, String>,
+        input: () -> java.io.InputStream,
+    ): HttpResult {
         val connection = open(url, "PUT", headers)
         try {
             connection.doOutput = true
@@ -332,17 +395,67 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
             } else {
                 connection.setChunkedStreamingMode(256 * 1024)
             }
-
             BufferedOutputStream(connection.outputStream).use { out ->
                 input().use { stream -> stream.copyTo(out, 256 * 1024) }
             }
-
             val result = HttpResult(connection.responseCode, readResponse(connection))
             AppState.log(context, "[调试] 文件上传响应 ${result.code}: ${result.body.take(500)}", isDebug = true)
             return result.also(::ensureSuccess)
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun uploadChunk(
+        url: String,
+        headers: Map<String, String>,
+        mimeType: String,
+        input: () -> java.io.InputStream,
+        offset: Long,
+        chunkSize: Int,
+    ): HttpResult {
+        val connection = open(url, "PUT", headers)
+        try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", mimeType.ifBlank { "application/octet-stream" })
+            connection.setFixedLengthStreamingMode(chunkSize)
+            val buffer = ByteArray(chunkSize)
+            input().use { stream ->
+                skipFully(stream, offset)
+                var read = 0
+                while (read < chunkSize) {
+                    val count = stream.read(buffer, read, chunkSize - read)
+                    if (count < 0) throw IOException("文件在偏移 $offset 处提前结束")
+                    read += count
+                }
+            }
+            BufferedOutputStream(connection.outputStream).use { it.write(buffer) }
+            return HttpResult(connection.responseCode, readResponse(connection))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun skipFully(stream: java.io.InputStream, offset: Long) {
+        var remaining = offset
+        val scratch = ByteArray(8192)
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+                continue
+            }
+            val read = stream.read(scratch, 0, minOf(scratch.size.toLong(), remaining).toInt())
+            if (read < 0) throw IOException("无法定位到上传偏移 $offset")
+            remaining -= read
+        }
+    }
+
+    private fun parseNextOffset(body: String): Long? = try {
+        val value = JSONObject(body).optLong("next_offset", -1L)
+        if (value >= 0L) value else null
+    } catch (exc: Exception) {
+        null
     }
 
     private fun buildUploadUrl(targetUrl: String, filename: String): String {
@@ -457,5 +570,10 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
         resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
         } ?: -1L
+
+    companion object {
+        private const val UPLOAD_CHUNK_SIZE = 1024 * 1024
+        private const val UPLOAD_MAX_RETRIES = 4
+    }
 
 }

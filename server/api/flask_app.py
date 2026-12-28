@@ -47,7 +47,11 @@ from server.core.text_tracker import TextTracker
 from server.core.file_sync import LatestFileManager
 from server.core.file_latest import FileLatestTracker
 from server.core import sync_history
-from common.transfer_integrity import parse_content_range, write_resumable
+from common.transfer_integrity import (
+    parse_content_range,
+    resumable_error_payload,
+    write_resumable,
+)
 from common.utils import (BASE_DIR, get_default_server_host, isExpired,
                           fix_mojibake_filename, request_key_matches)
 from common.notification import show_notification
@@ -1926,7 +1930,7 @@ def upload_file():
         request.headers.get("X-Content-SHA256"),
     )
     if not result["ok"]:
-        return jsonify({"status": "error", "message": result["message"]}), 400
+        return jsonify(resumable_error_payload(result)), 400
     if result["status"] == "partial":
         return jsonify({
             "status": "partial",
@@ -2063,7 +2067,7 @@ def upload_file_to_download():
         request.headers.get("X-Content-SHA256"),
     )
     if not result["ok"]:
-        return jsonify({"status": "error", "message": result["message"]}), 400
+        return jsonify(resumable_error_payload(result)), 400
     if result["status"] == "partial":
         return jsonify({
             "status": "partial",

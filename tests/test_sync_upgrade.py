@@ -135,6 +135,22 @@ class TestServerHistoryAndDiagnostics(unittest.TestCase):
         items = sync_history.query(kind="file")["items"]
         self.assertEqual(items[0]["name"], "a.txt")
 
+    def test_upload_route_error_includes_resume_offset(self):
+        first = self.client.put(
+            "/upload_file?filename=resume.bin",
+            headers={"key": "secret", "Content-Range": "bytes 0-3/8"},
+            data=b"abcd",
+        )
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(first.get_json()["next_offset"], 4)
+        bad = self.client.put(
+            "/upload_file?filename=resume.bin",
+            headers={"key": "secret", "Content-Range": "bytes 5-7/8"},
+            data=b"fgh",
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.get_json()["next_offset"], 4)
+
     def test_latest_supports_etag_304(self):
         with patch.object(flask_app, "notify_clients"), \
              patch.object(flask_app, "copy_text_to_clipboard"):
@@ -267,6 +283,21 @@ class TestFileServerUploadResume(unittest.TestCase):
         )
         self.assertEqual(first.status_code, 202)
         self.assertEqual(first.get_json()["next_offset"], 10)
+
+        mismatch = self.client.put(
+            "/upload_file?filename=chunk.bin",
+            headers={
+                "key": "secret",
+                "Content-Range": "bytes 15-19/20",
+                "source": "phone",
+            },
+            data=data[15:],
+        )
+        self.assertEqual(mismatch.status_code, 400)
+        payload = mismatch.get_json()
+        self.assertEqual(payload["next_offset"], 10)
+        self.assertEqual(payload["received"], 10)
+        self.assertEqual(payload["total"], 20)
 
         second = self.client.put(
             "/upload_file?filename=chunk.bin",
