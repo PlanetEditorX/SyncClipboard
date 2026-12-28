@@ -43,6 +43,8 @@ _MISSING = object()
 _DROP = "drop"
 DEFAULT_TIMEOUT = (5, 30)
 TRANSFER_TIMEOUT = (10, 120)
+HISTORY_MAX_ENTRIES = 200
+HISTORY_MAX_ITEMS = 200
 
 
 def _meta(sha256, size, mtime_ns, state="synced"):
@@ -498,6 +500,7 @@ class FolderSyncEngine:
         root = state_root(self.base_dir)
         self.state_path = root / "state" / f"{self.folder_id}.json"
         self.scan_path = root / "scan" / f"{self.folder_id}.json"
+        self.history_path = root / "history" / f"{self.folder_id}.json"
 
     # ---------- HTTP ----------
     def _headers(self):
@@ -630,6 +633,90 @@ class FolderSyncEngine:
         data = read_json_or_default(self.scan_path, {})
         files = data.get("files")
         return files if isinstance(files, dict) else {}
+
+    def _append_history(self, event):
+        data = read_json_or_default(self.history_path, {})
+        entries = data.get("entries") if isinstance(data, dict) else None
+        rows = list(entries) if isinstance(entries, list) else []
+        rows.append(event)
+        rows = rows[-HISTORY_MAX_ENTRIES:]
+        payload = {
+            "version": 1,
+            "folder_id": self.folder_id,
+            "name": self.name,
+            "entries": rows,
+        }
+        write_json_atomic(self.history_path, payload)
+
+    def _record_plan_history(self, plan, revision, attempts):
+        renames = plan.get("renames", [])
+        local_renames = plan.get("local_renames", [])
+        items = []
+        for item in renames:
+            items.append({
+                "action": "rename",
+                "path": item["path"],
+                "new_path": item["new_path"],
+            })
+        for item in local_renames:
+            items.append({
+                "action": "rename" if item.get("delete_source") else "copy",
+                "path": item["from"],
+                "new_path": item["to"],
+            })
+        for conflict in plan["conflicts"]:
+            items.append({
+                "action": "conflict",
+                "path": conflict["path"],
+                "copy_path": conflict["copy_path"],
+            })
+        for item in plan["pushes"]:
+            items.append({"action": "upload", "path": item["path"]})
+        for item in plan["pulls"]:
+            items.append({"action": "download", "path": item["path"]})
+        for path in plan["deletes_local"]:
+            items.append({"action": "delete_local", "path": path})
+        for path in plan["deletes_remote"]:
+            items.append({"action": "delete_remote", "path": path})
+        if not items:
+            return
+        truncated = len(items) > HISTORY_MAX_ITEMS
+        event = {
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "folder_id": self.folder_id,
+            "name": self.name,
+            "device": self.device,
+            "direction": self.direction,
+            "revision": int(revision),
+            "pushed": len(plan["pushes"]) + len(renames),
+            "pulled": len(plan["pulls"]) + len(local_renames),
+            "renamed": len(renames) + len(local_renames),
+            "deleted_local": len(plan["deletes_local"]),
+            "deleted_remote": len(plan["deletes_remote"]),
+            "conflicts": len(plan["conflicts"]),
+            "attempts": int(attempts),
+            "items": items[:HISTORY_MAX_ITEMS],
+            "items_truncated": truncated,
+        }
+        self._append_history(event)
+
+    def record_error(self, message):
+        self._append_history({
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "folder_id": self.folder_id,
+            "name": self.name,
+            "device": self.device,
+            "direction": self.direction,
+            "revision": None,
+            "pushed": 0,
+            "pulled": 0,
+            "renamed": 0,
+            "deleted_local": 0,
+            "deleted_remote": 0,
+            "conflicts": 0,
+            "error": str(message or "")[:300],
+            "items": [],
+        })
 
     def scan_local(self):
         """扫描本地同步目录，返回 (files, ignored_paths)。"""
@@ -770,11 +857,18 @@ class FolderSyncEngine:
             else:
                 new_revision = manifest_rev
             self.save_state(new_revision, plan["new_baseline"])
+            try:
+                self._record_plan_history(plan, new_revision, attempt + 1)
+            except OSError as exc:
+                logger.debug("写同步历史失败: %s", exc)
             return {
                 "folder_id": self.folder_id,
                 "revision": new_revision,
                 "pushed": len(plan["pushes"]) + len(plan.get("renames", [])),
                 "pulled": len(plan["pulls"]) + len(plan.get("local_renames", [])),
+                "renamed": len(plan.get("renames", [])) + len(
+                    plan.get("local_renames", [])
+                ),
                 "deleted_local": len(plan["deletes_local"]),
                 "deleted_remote": len(plan["deletes_remote"]),
                 "conflicts": len(plan["conflicts"]),
@@ -906,6 +1000,7 @@ class FolderSyncService:
                 "pushed": 0,
                 "pulled": 0,
                 "conflicts": 0,
+                "renamed": 0,
                 "attempts": 0,
             }
             if entry.get("enabled", True):
@@ -1013,6 +1108,7 @@ class FolderSyncService:
             status["pushed"] = result["pushed"]
             status["pulled"] = result["pulled"]
             status["conflicts"] = result["conflicts"]
+            status["renamed"] = int(result.get("renamed") or 0)
             status["attempts"] = result["attempts"]
             interval = max(5, int(status.get("interval_seconds") or 15))
             self._next_due[folder_id] = time.time() + interval
@@ -1032,4 +1128,8 @@ class FolderSyncService:
             self._next_due[folder_id] = time.time() + new_backoff
             logger.warning("同步目录 %s 失败（%ss 后重试）: %s",
                            status["name"], int(new_backoff), exc)
+            try:
+                engine.record_error(str(exc))
+            except OSError:
+                pass
         self._write_status()

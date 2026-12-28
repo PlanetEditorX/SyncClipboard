@@ -731,6 +731,60 @@ class FolderSyncIntegrationTest(unittest.TestCase):
         self.assertEqual((self.dir_b / "old.txt").read_bytes(), b"keep both")
         self.assertEqual((self.dir_b / "new.txt").read_bytes(), b"keep both")
 
+    def test_sync_history_records_changes_and_errors(self):
+        engine_a = self._engine(
+            "PC-A", self.dir_a, self.root / "client_a", sync_deletes=True
+        )
+        engine_b = self._engine("PC-B", self.dir_b, self.root / "client_b")
+        self._write(self.dir_a, "docs/h.txt", b"history")
+        engine_a.sync_once()
+        engine_b.sync_once()
+
+        history_a = json.loads(
+            engine_a.history_path.read_text(encoding="utf-8")
+        )
+        self.assertEqual(history_a["folder_id"], self.folder_id)
+        first = history_a["entries"][-1]
+        self.assertEqual(first["pushed"], 1)
+        self.assertIn(
+            {"action": "upload", "path": "docs/h.txt"}, first["items"]
+        )
+
+        history_b = json.loads(
+            engine_b.history_path.read_text(encoding="utf-8")
+        )
+        pulled = history_b["entries"][-1]
+        self.assertEqual(pulled["pulled"], 1)
+        self.assertIn(
+            {"action": "download", "path": "docs/h.txt"}, pulled["items"]
+        )
+
+        (self.dir_a / "docs" / "h.txt").rename(self.dir_a / "docs" / "h2.txt")
+        engine_a.sync_once()
+        history_a = json.loads(
+            engine_a.history_path.read_text(encoding="utf-8")
+        )
+        renamed = history_a["entries"][-1]
+        self.assertEqual(renamed["renamed"], 1)
+        self.assertIn(
+            {"action": "rename", "path": "docs/h.txt", "new_path": "docs/h2.txt"},
+            renamed["items"],
+        )
+
+        engine_a.record_error("网络不可达")
+        history_a = json.loads(
+            engine_a.history_path.read_text(encoding="utf-8")
+        )
+        self.assertEqual(history_a["entries"][-1]["error"], "网络不可达")
+
+        # 无变化的同步不产生新历史
+        count = len(history_a["entries"])
+        engine_a.sync_once()
+        history_a = json.loads(
+            engine_a.history_path.read_text(encoding="utf-8")
+        )
+        self.assertEqual(len(history_a["entries"]), count)
+
     def test_upload_only_ignores_remote_changes(self):
         entry = {
             "folder_id": self.folder_id,

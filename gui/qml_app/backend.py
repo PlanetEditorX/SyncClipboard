@@ -306,6 +306,7 @@ class Backend(QObject):
         self._folder_enabled = True
         self._synced_folders = []
         self._folder_sync_status = {}
+        self._folder_sync_history = []
         self._folder_zip_gb = "10"
         self._folder_file_count = "3000"
         self._folder_confirm_timeout = "15"
@@ -566,6 +567,34 @@ class Backend(QObject):
             if isinstance(row, dict) and row.get("folder_id"):
                 status[str(row["folder_id"])] = row
         self._folder_sync_status = status
+        self._load_folder_sync_history()
+
+    def _load_folder_sync_history(self):
+        root = Path(BASE_DIR) / "latest" / "folder_sync" / "history"
+        entries = []
+        try:
+            files = sorted(root.glob("*.json"))
+        except OSError:
+            files = []
+        for path in files:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            rows = data.get("entries") if isinstance(data, dict) else None
+            if not isinstance(rows, list):
+                continue
+            folder_id = str(data.get("folder_id") or path.stem)
+            name = str(data.get("name") or folder_id)
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                item = dict(row)
+                item.setdefault("folder_id", folder_id)
+                item.setdefault("name", name)
+                entries.append(item)
+        entries.sort(key=lambda item: str(item.get("time") or ""), reverse=True)
+        self._folder_sync_history = entries[:100]
 
     def _synced_folders_view(self):
         view = []
@@ -587,6 +616,7 @@ class Backend(QObject):
             row["pushed"] = int(status.get("pushed") or 0)
             row["pulled"] = int(status.get("pulled") or 0)
             row["conflicts"] = int(status.get("conflicts") or 0)
+            row["renamed"] = int(status.get("renamed") or 0)
             direction = str(row.get("direction") or "both")
             if direction not in ("both", "upload", "download"):
                 direction = "both"
@@ -2150,6 +2180,9 @@ class Backend(QObject):
     folderSyncEnabled = Property(bool, lambda self: self._folder_enabled, notify=changed)
     syncedFolders = Property(
         "QVariantList", lambda self: self._synced_folders_view(), notify=changed
+    )
+    folderSyncHistory = Property(
+        "QVariantList", lambda self: self._folder_sync_history, notify=changed
     )
     folderZipConfirmGb = Property(str, lambda self: self._folder_zip_gb, notify=changed)
     folderFileCountConfirm = Property(str, lambda self: self._folder_file_count, notify=changed)

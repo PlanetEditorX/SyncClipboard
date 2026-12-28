@@ -290,6 +290,12 @@ PC-A 客户端进程                          中心服务端(Flask)            
 - 状态展示（QML 后端从 `latest/folder_sync/status.json` 读取，由客户端进程周期写入）：
   每个目录 `{folder_id, name, path, state: idle|syncing|error|paused, last_sync_at, last_error,
   pending_up, pending_down, conflicts}`。
+- 同步历史/审计：每个目录一份 `latest/folder_sync/history/<folder_id>.json`（最多保留最近
+  200 条），每条记录 `time/folder_id/name/device/direction/revision/pushed/pulled/renamed/
+  deleted_local/deleted_remote/conflicts/attempts` 以及明细 `items`（`action`: upload/download/
+  rename/copy/delete_local/delete_remote/conflict，含 `path`/`new_path`/`copy_path`，单条最多
+  200 项，超出 `items_truncated=true`）；失败时记录 `error`。只有实际发生变更或失败才写记录；
+  QML 后端读取所有目录历史按时间倒序展示最近 100 条，同步设置卡片内显示最近 8 条。
 
 ## 5. QML 管理界面（MVP）
 
@@ -336,5 +342,6 @@ PC-A 客户端进程                          中心服务端(Flask)            
 
 1. **MVP（本次）**：协议常量/工具、服务端存储与 API、客户端引擎与服务、ConfigManager 字段、
    QML 卡与管理槽、单元/集成测试、README 更新。
-2. **后续**：回收站式删除；同步历史/审计记录；多目录配额与 blob 容量管理。
-   （已落地：服务端 `notify_clients`/FileServer 唤醒、Android SAF 目录参与、重命名识别（按哈希）、仅上传/仅下载模式。）
+2. **后续**：多目录配额与 blob 容量管理。
+   （已落地：服务端 `notify_clients`/FileServer 唤醒、Android SAF 目录参与、重命名识别（按哈希）、
+   仅上传/仅下载模式、回收站式删除、同步历史/审计记录。）

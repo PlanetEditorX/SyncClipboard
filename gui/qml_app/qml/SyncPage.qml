@@ -27,6 +27,46 @@ Item {
         draftNotify = backend.notifyRemotePush
     }
 
+    function historySummary(entry) {
+        if (entry.error) return "同步失败：" + entry.error
+        var parts = []
+        if (entry.pushed) parts.push("上传 " + entry.pushed)
+        if (entry.pulled) parts.push("下载 " + entry.pulled)
+        if (entry.renamed) parts.push("重命名 " + entry.renamed)
+        if (entry.deleted_local) parts.push("移入回收站 " + entry.deleted_local)
+        if (entry.deleted_remote) parts.push("删除远端 " + entry.deleted_remote)
+        if (entry.conflicts) parts.push("冲突 " + entry.conflicts)
+        return parts.join(" / ") || "已同步"
+    }
+
+    function historyActionLabel(action) {
+        var labels = {
+            upload: "上传",
+            download: "下载",
+            rename: "重命名",
+            copy: "复制改名",
+            delete_local: "移入回收站",
+            delete_remote: "删除远端",
+            conflict: "冲突副本"
+        }
+        return labels[action] || action
+    }
+
+    function historyItemsText(entry) {
+        var items = entry.items || []
+        var parts = []
+        var limit = Math.min(items.length, 3)
+        for (var i = 0; i < limit; i++) {
+            var it = items[i]
+            var text = historyActionLabel(it.action) + " " + (it.path || "")
+            if (it.new_path) text += " -> " + it.new_path
+            parts.push(text)
+        }
+        if (items.length > limit) parts.push("等 " + items.length + " 项")
+        if (entry.items_truncated) parts.push("（仅显示前 200 项）")
+        return parts.join("；")
+    }
+
     function saveSync() {
         if (!backend) return
         var ok = backend.save_sync_settings(
@@ -552,6 +592,49 @@ Item {
                                     if (!backend) return
                                     var path = backend.choose_folder_sync_directory()
                                     if (path) backend.create_folder_sync(newFolderName.text, path)
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        visible: (page.backend ? page.backend.folderSyncHistory.length : 0) > 0
+                        text: "最近同步记录"
+                        color: theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        font.family: theme.fontFamily
+                    }
+                    Repeater {
+                        model: page.backend ? page.backend.folderSyncHistory.slice(0, 8) : []
+                        Rectangle {
+                            width: folderCard.width
+                            height: 40
+                            radius: 10
+                            color: theme.cardAlt
+                            border.width: 1
+                            border.color: theme.border
+                            Column {
+                                x: 12
+                                width: parent.width - 24
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+                                Text {
+                                    width: parent.width
+                                    elide: Text.ElideRight
+                                    text: (modelData.time || "") + " · " +
+                                        (modelData.name || modelData.folder_id || "") + " · " +
+                                        page.historySummary(modelData)
+                                    color: modelData.error ? theme.orange : theme.text
+                                    font.pixelSize: 11
+                                    font.family: theme.fontFamily
+                                }
+                                Text {
+                                    width: parent.width
+                                    elide: Text.ElideRight
+                                    text: page.historyItemsText(modelData)
+                                    color: theme.muted
+                                    font.pixelSize: 10
+                                    font.family: theme.fontFamily
                                 }
                             }
                         }

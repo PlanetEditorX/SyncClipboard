@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -47,6 +48,43 @@ class TestQmlApp(unittest.TestCase):
         self.assertEqual(first["pushTotal"], 42)
         self.assertEqual(first["pushRateText"], "95.2%")
         self.assertEqual(first["actionLabel"], "黑名单")
+
+    def test_folder_sync_history_loaded_newest_first(self):
+        from gui.qml_app import backend as backend_mod
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            hist = root / "latest" / "folder_sync" / "history"
+            hist.mkdir(parents=True)
+            (hist / "fs_one.json").write_text(json.dumps({
+                "folder_id": "fs_one",
+                "name": "资料",
+                "entries": [
+                    {"time": "2026-12-29T10:00:00", "pushed": 1},
+                    {"time": "2026-12-29T12:00:00", "error": "boom"},
+                ],
+            }), encoding="utf-8")
+            (hist / "fs_two.json").write_text(json.dumps({
+                "folder_id": "fs_two",
+                "entries": [
+                    {"time": "2026-12-29T11:00:00", "pulled": 2},
+                ],
+            }), encoding="utf-8")
+            with (
+                patch.object(backend_mod, "BASE_DIR", temp_dir),
+                patch.object(backend_mod.Backend, "refresh", lambda self: None),
+            ):
+                backend = backend_mod.Backend(demo=True)
+                backend._timer.stop()
+                backend._load_folder_sync_history()
+                rows = backend.folderSyncHistory
+        self.assertEqual([r["time"] for r in rows], [
+            "2026-12-29T12:00:00",
+            "2026-12-29T11:00:00",
+            "2026-12-29T10:00:00",
+        ])
+        self.assertEqual(rows[0]["name"], "资料")
+        self.assertEqual(rows[1]["folder_id"], "fs_two")
 
     def test_preview_modes_update_without_touching_config(self):
         from gui.qml_app.backend import Backend
