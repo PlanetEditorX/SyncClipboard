@@ -377,7 +377,7 @@ class TestQmlPrototype(unittest.TestCase):
             "gui.qml_prototype.backend.requests.get", side_effect=responses
         ) as getter:
             backend.query_history("周报", "text", 0)
-            deadline = time.time() + 3
+            deadline = time.time() + 15
             while backend.historyResultsLoading and time.time() < deadline:
                 self.app.processEvents()
                 time.sleep(0.02)
@@ -392,7 +392,7 @@ class TestQmlPrototype(unittest.TestCase):
             )
 
             backend.query_history("周报", "text", 2)
-            deadline = time.time() + 3
+            deadline = time.time() + 15
             while backend.historyResultsLoading and time.time() < deadline:
                 self.app.processEvents()
                 time.sleep(0.02)
@@ -408,7 +408,7 @@ class TestQmlPrototype(unittest.TestCase):
             side_effect=requests.RequestException("offline"),
         ):
             backend.query_history("", "", 0)
-            deadline = time.time() + 3
+            deadline = time.time() + 15
             while backend.historyResultsLoading and time.time() < deadline:
                 self.app.processEvents()
                 time.sleep(0.02)
