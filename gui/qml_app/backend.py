@@ -8,6 +8,7 @@ import json
 import shutil
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -348,6 +349,7 @@ class Backend(QObject):
         self._doctor_summary = ""
         self._pair_link = ""
         self._qr_source = ""
+        self._qr_path = None
         self._log_source = DEFAULT_SOURCE
         self._log_text = ""
         self._log_summary = "选择日志来源后读取；界面启动时不会主动读日志文件"
@@ -603,8 +605,15 @@ class Backend(QObject):
             qr.make(fit=True)
             folder = Path(tempfile.gettempdir()) / "syncclipboard_qml_proto"
             folder.mkdir(parents=True, exist_ok=True)
-            qr_path = folder / "pairing.png"
+            qr_path = folder / f"pairing_{time.time_ns()}.png"
             qr_path.write_bytes(qr_png_bytes(qr.get_matrix()))
+            previous = self._qr_path
+            self._qr_path = qr_path
+            if previous is not None and previous != qr_path:
+                try:
+                    previous.unlink(missing_ok=True)
+                except OSError:
+                    pass
             self._qr_source = QUrl.fromLocalFile(str(qr_path)).toString()
         except Exception:  # noqa: BLE001
             self._qr_source = ""

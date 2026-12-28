@@ -45,6 +45,13 @@ def load_qml_window(manager=None, demo=False, theme=None):
     engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
     roots = engine.rootObjects()
     window = roots[0] if roots else None
+    if window is not None:
+        try:
+            from gui.qt_theme import app_icon
+
+            window.setIcon(app_icon("active"))
+        except Exception:  # noqa: BLE001
+            pass
     fit_window_to_screen(window, persist=not demo)
     return engine, backend, window
 

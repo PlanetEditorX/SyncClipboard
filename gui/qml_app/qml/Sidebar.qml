@@ -130,20 +130,16 @@ Rectangle {
 
         Row {
             spacing: 11
-            Rectangle {
+            Item {
                 width: sidebar.collapsed ? 36 : 40
                 height: sidebar.collapsed ? 36 : 40
-                radius: 13
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: "#3b82f6" }
-                    GradientStop { position: 1.0; color: "#0ea5a4" }
-                }
-                Icon {
+                Image {
                     anchors.centerIn: parent
-                    name: "clipboard"
-                    size: 21
-                    color: "#ffffff"
+                    width: sidebar.collapsed ? 34 : 38
+                    height: sidebar.collapsed ? 34 : 38
+                    source: theme.dark ? "assets/logo-white.png" : "assets/logo-dark.png"
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
                 }
             }
             Column {
@@ -158,7 +154,7 @@ Rectangle {
                     font.family: theme.fontFamily
                 }
                 Text {
-                    text: "跨设备同步中心"
+                    text: "跨设备剪贴板同步中心"
                     color: theme.muted
                     font.pixelSize: 11
                     font.family: theme.fontFamily

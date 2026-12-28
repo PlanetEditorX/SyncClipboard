@@ -33,6 +33,11 @@ class TestQmlApp(unittest.TestCase):
         self.assertIn("token=", backend.pairLink)
         self.assertNotIn("key=demo-key", backend.pairLink)
         self.assertTrue(backend.qrSource.startswith("file:///"))
+        first_qr = backend.qrSource
+        first_link = backend.pairLink
+        backend.refresh_pairing()
+        self.assertNotEqual(backend.qrSource, first_qr)
+        self.assertNotEqual(backend.pairLink, first_link)
         self.assertEqual(len(backend.downloadSessions), 2)
         self.assertEqual(len(backend.downloadEvents), 3)
         self.assertIn("传输中", backend.downloadSummary)

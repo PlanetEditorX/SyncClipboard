@@ -10,6 +10,15 @@ Item {
     visible: open
     z: 50
 
+    Timer {
+        interval: 90000
+        repeat: true
+        running: overlay.open
+        onTriggered: {
+            if (overlay.backend) overlay.backend.refresh_pairing()
+        }
+    }
+
     Rectangle {
         anchors.fill: parent
         color: "#99000000"
@@ -66,6 +75,7 @@ Item {
                 width: 212
                 height: 212
                 source: overlay.backend ? overlay.backend.qrSource : ""
+                cache: false
                 fillMode: Image.PreserveAspectFit
                 smooth: true
             }

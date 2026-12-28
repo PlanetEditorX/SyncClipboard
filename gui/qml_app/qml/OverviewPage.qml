@@ -275,13 +275,29 @@ Item {
                         Text { text: "监听 " + (backend ? backend.serverPort : 8000) + " · 21 个鉴权路由 · 局域网中转"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
                     }
                     Rectangle {
-                        id: serverSwitch
+                        id: serverActionButton
+                        property bool active: backend && (backend.serverRunning || backend.serverEnabled)
                         anchors.right: parent.right; anchors.rightMargin: 18
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 44; height: 25; radius: 13
-                        color: backend && (backend.serverRunning || backend.serverEnabled) ? theme.accent : theme.faint
-                        Rectangle { anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter; width: 19; height: 19; radius: 10; color: "#ffffff" }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.set_service_enabled("server", !backend.serverEnabled) }
+                        width: 94; height: 34; radius: 10
+                        color: active ? (serverActionMouse.hovered ? theme.danger : theme.cardAlt) : theme.accent
+                        border.width: active ? 1 : 0
+                        border.color: theme.danger
+                        Text {
+                            anchors.centerIn: parent
+                            text: serverActionButton.active ? "关闭服务" : "启动服务"
+                            color: serverActionButton.active ? (serverActionMouse.hovered ? "#ffffff" : theme.danger) : (theme.dark ? "#0a1220" : "#ffffff")
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            font.family: theme.fontFamily
+                        }
+                        MouseArea {
+                            id: serverActionMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.set_service_enabled("server", !backend.serverEnabled)
+                        }
                     }
                 }
 
@@ -321,13 +337,29 @@ Item {
                         }
                     }
                     Rectangle {
-                        id: clientSwitch
+                        id: clientActionButton
+                        property bool active: backend && (backend.clientRunning || backend.clientEnabled)
                         anchors.right: parent.right; anchors.rightMargin: 18
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 44; height: 25; radius: 13
-                        color: backend && (backend.clientRunning || backend.clientEnabled) ? theme.accent : theme.faint
-                        Rectangle { anchors.right: parent.right; anchors.rightMargin: 3; anchors.verticalCenter: parent.verticalCenter; width: 19; height: 19; radius: 10; color: "#ffffff" }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: backend.set_service_enabled("client", !backend.clientEnabled) }
+                        width: 94; height: 34; radius: 10
+                        color: active ? (clientActionMouse.hovered ? theme.danger : theme.cardAlt) : theme.accent
+                        border.width: active ? 1 : 0
+                        border.color: theme.danger
+                        Text {
+                            anchors.centerIn: parent
+                            text: clientActionButton.active ? "关闭服务" : "启动服务"
+                            color: clientActionButton.active ? (clientActionMouse.hovered ? "#ffffff" : theme.danger) : (theme.dark ? "#0a1220" : "#ffffff")
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            font.family: theme.fontFamily
+                        }
+                        MouseArea {
+                            id: clientActionMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: backend.set_service_enabled("client", !backend.clientEnabled)
+                        }
                     }
                 }
             }
@@ -584,7 +616,23 @@ Item {
                     border.width: 1
                     border.color: theme.border
                     Text { x: 20; y: 18; text: "文件传输"; color: theme.text; font.pixelSize: 14; font.weight: Font.Bold; font.family: theme.fontFamily }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 20; y: 19; text: "查看下载记录 →"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                    Text {
+                        id: downloadRecordsLink
+                        anchors.right: parent.right
+                        anchors.rightMargin: 20
+                        y: 19
+                        text: "查看下载记录 →"
+                        color: downloadRecordsMouse.hovered ? theme.accentStrong : theme.muted
+                        font.pixelSize: 11
+                        font.family: theme.fontFamily
+                    }
+                    MouseArea {
+                        id: downloadRecordsMouse
+                        anchors.fill: downloadRecordsLink
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: page.navigate("downloads")
+                    }
                     Item {
                         x: 20; y: 52
                         width: parent.width - 40

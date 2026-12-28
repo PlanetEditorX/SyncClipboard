@@ -51,6 +51,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -67,6 +68,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -110,41 +113,59 @@ class MainActivity : AppCompatActivity() {
             if (!granted) toast("未授予通知权限，后台状态可能不完整")
         }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (contents.isNullOrBlank()) return@registerForActivityResult
+        if (!handlePairUri(Uri.parse(contents.trim()))) {
+            toast("不是 SyncClipboard 配对二维码")
+        }
+    }
 
-        var loadedConfig = AppConfig.load(this)
-        parsePairLink(intent?.data)?.let { link ->
-            if (link.secret.isNotEmpty()) {
-                loadedConfig = loadedConfig.copy(serverUrl = link.serverUrl, secret = link.secret)
-                AppConfig.save(this, loadedConfig)
-                AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
-            } else {
-                AppState.log(this, "正在领取一次性配对令牌…")
-                networkExecutor.execute {
-                    val result = runCatching {
-                        ProtocolClient.claimPairToken(link.serverUrl, link.token)
-                    }
-                    runOnUiThread {
-                        if (isFinishing || isDestroyed) return@runOnUiThread
-                        result.onSuccess { secret ->
-                            val updated = AppConfig.load(this).copy(
-                                serverUrl = link.serverUrl,
-                                secret = secret,
-                            )
-                            AppConfig.save(this, updated)
-                            configState = updated
-                            AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
-                        }.onFailure {
-                            AppState.log(this, "扫码配对失败：" + it.message)
-                            toast("扫码配对失败：" + (it.message ?: "请重新生成二维码"))
-                        }
-                    }
+    private fun handlePairUri(uri: Uri?): Boolean {
+        val link = parsePairLink(uri) ?: return false
+        if (link.secret.isNotEmpty()) {
+            val updated = AppConfig.load(this).copy(
+                serverUrl = link.serverUrl,
+                secret = link.secret,
+            )
+            AppConfig.save(this, updated)
+            configState = updated
+            AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
+            toast("扫码配对成功，已填入服务器地址与密钥")
+            return true
+        }
+        AppState.log(this, "正在领取一次性配对令牌…")
+        networkExecutor.execute {
+            val result = runCatching {
+                ProtocolClient.claimPairToken(link.serverUrl, link.token)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { secret ->
+                    val updated = AppConfig.load(this).copy(
+                        serverUrl = link.serverUrl,
+                        secret = secret,
+                    )
+                    AppConfig.save(this, updated)
+                    configState = updated
+                    AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
+                    toast("扫码配对成功，已填入服务器地址与密钥")
+                }.onFailure {
+                    AppState.log(this, "扫码配对失败：" + it.message)
+                    toast("扫码配对失败：" + (it.message ?: "请重新生成二维码"))
                 }
             }
         }
+        return true
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val loadedConfig = AppConfig.load(this)
         configState = loadedConfig
         selectedTreeUri = loadedConfig.downloadTreeUri
+        handlePairUri(intent?.data)
         refreshState()
 
         setContent {
@@ -181,6 +202,15 @@ class MainActivity : AppCompatActivity() {
                             if (saveConfig(candidate)) filePicker.launch(arrayOf("*/*"))
                         },
                         onPickFolder = { folderPicker.launch(null) },
+                        onScanPairing = {
+                            val options = ScanOptions()
+                            options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            options.setPrompt("对准电脑面板上的扫码配对二维码")
+                            options.setBeepEnabled(false)
+                            options.setOrientationLocked(true)
+                            options.setBarcodeImageEnabled(false)
+                            qrScanLauncher.launch(options)
+                        },
                         onOpenAccessibility = {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         },
@@ -372,6 +402,7 @@ private fun SyncClipboardScreen(
     onSendClipboard: (AppConfig) -> Unit,
     onPickFiles: (AppConfig) -> Unit,
     onPickFolder: () -> Unit,
+    onScanPairing: () -> Unit,
     onOpenAccessibility: () -> Unit,
     onOpenOverlay: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -393,6 +424,11 @@ private fun SyncClipboardScreen(
     var debugMode by rememberSaveable { mutableStateOf(initialConfig.debugMode) }
     var directText by rememberSaveable { mutableStateOf("") }
     var showSecret by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(initialConfig.serverUrl, initialConfig.secret) {
+        serverUrl = initialConfig.serverUrl
+        secret = initialConfig.secret
+    }
 
     fun draftConfig() = AppConfig(
         serverUrl = serverUrl,
@@ -471,6 +507,17 @@ private fun SyncClipboardScreen(
                 onValueChange = { deviceName = it },
                 label = "设备名称",
                 supportingText = "默认采用手机系统设备名称",
+            )
+            OutlinedButton(
+                onClick = onScanPairing,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("扫码配对")
+            }
+            Text(
+                text = "扫描电脑面板「扫码配对」生成的二维码，自动填入服务器地址与密钥",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
