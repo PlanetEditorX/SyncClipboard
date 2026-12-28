@@ -16,6 +16,8 @@ from pathlib import Path
 from common.folder_sync_utils import (
     FOLDER_SYNC_ID_PREFIX,
     FOLDER_SYNC_MAX_FILE_BYTES,
+    FOLDER_SYNC_MAX_FOLDER_BYTES,
+    FOLDER_SYNC_MAX_TOTAL_BLOB_BYTES,
     FolderPathError,
     ensure_dir,
     is_valid_folder_id,
@@ -52,6 +54,10 @@ class BlobTooLarge(FolderSyncError):
     pass
 
 
+class QuotaExceeded(FolderSyncError):
+    pass
+
+
 def _now_iso():
     return datetime.now().isoformat(timespec="seconds")
 
@@ -59,11 +65,17 @@ def _now_iso():
 class FolderSyncStore:
     """线程安全的目录同步元数据存储。每个服务端进程一个实例即可。"""
 
-    def __init__(self, base_dir=None, max_file_bytes=FOLDER_SYNC_MAX_FILE_BYTES):
+    def __init__(self, base_dir=None, max_file_bytes=FOLDER_SYNC_MAX_FILE_BYTES,
+                 max_folder_bytes=FOLDER_SYNC_MAX_FOLDER_BYTES,
+                 max_total_blob_bytes=FOLDER_SYNC_MAX_TOTAL_BLOB_BYTES,
+                 prune_grace_seconds=24 * 3600):
         self.root = ensure_dir(state_root(base_dir or BASE_DIR))
         self.index_path = self.root / "index.json"
         self.blobs_dir = ensure_dir(self.root / "blobs")
         self.max_file_bytes = int(max_file_bytes)
+        self.max_folder_bytes = int(max_folder_bytes)
+        self.max_total_blob_bytes = int(max_total_blob_bytes)
+        self.prune_grace_seconds = int(prune_grace_seconds)
         self._lock = threading.RLock()
         self._data = self._load()
 
@@ -92,15 +104,22 @@ class FolderSyncStore:
             raise FolderNotFound("同步目录不存在")
         return folder
 
-    @staticmethod
-    def _summary(folder):
+    def _summary(self, folder):
         entries = folder.get("entries") or {}
-        alive = sum(1 for e in entries.values() if not e.get("deleted"))
+        alive = 0
+        total_bytes = 0
+        for entry in entries.values():
+            if entry.get("deleted"):
+                continue
+            alive += 1
+            total_bytes += int(entry.get("size", 0))
         return {
             "folder_id": folder["folder_id"],
             "name": folder.get("name", ""),
             "revision": int(folder.get("revision", 0)),
             "entry_count": alive,
+            "total_bytes": total_bytes,
+            "quota_bytes": self.max_folder_bytes,
             "created_by": folder.get("created_by", ""),
             "created_at": folder.get("created_at", ""),
         }
@@ -155,7 +174,7 @@ class FolderSyncStore:
             if folder_id in self._data["folders"]:
                 del self._data["folders"][folder_id]
                 self._save_locked()
-                self._prune_blobs_locked()
+                self._prune_blobs_locked(self.prune_grace_seconds)
                 return True
             return False
 
@@ -219,6 +238,8 @@ class FolderSyncStore:
             raise InvalidChange("sha256 格式不合法")
         with self._lock:
             self._folder_locked(folder_id)
+            self._prune_blobs_locked(self.prune_grace_seconds)
+            existing_blob_bytes = self._blob_total_bytes_locked()
         limit = self.max_file_bytes if max_bytes is None else int(max_bytes)
         target = self._blob_dir(sha256) / sha256
         ensure_dir(target.parent)
@@ -251,6 +272,11 @@ class FolderSyncStore:
                     if total > limit:
                         raise BlobTooLarge(
                             f"文件超过上限 {limit // (1024 * 1024)} MB"
+                        )
+                    if existing_blob_bytes + total > self.max_total_blob_bytes:
+                        raise QuotaExceeded(
+                            "服务端 blob 容量已满（上限 "
+                            f"{self.max_total_blob_bytes // (1024 * 1024)} MB）"
                         )
                     digest.update(chunk)
                     fh.write(chunk)
@@ -292,6 +318,7 @@ class FolderSyncStore:
                 old = entries.get(item["path"])
                 if not old or old.get("deleted"):
                     raise InvalidChange(f"重命名的原路径不存在: {item['path']}")
+            self._check_folder_quota_locked(entries, prepared)
             new_revision = revision + 1
             now = _now_iso()
             actor = str(device or "").strip()[:80]
@@ -342,7 +369,7 @@ class FolderSyncStore:
             applied = len(prepared)
             logger.info("同步目录提交: %s rev %s->%s，%s 项，设备=%s",
                         folder_id, revision, new_revision, applied, device)
-            self._prune_blobs_locked()
+            self._prune_blobs_locked(self.prune_grace_seconds)
             return {"status": "ok", "revision": new_revision, "applied": applied}
 
     def _conflict_payload(self, folder, base_revision):
@@ -434,8 +461,59 @@ class FolderSyncStore:
                 prepared.append({"op": "delete", "path": path})
         return prepared
 
+    def _check_folder_quota_locked(self, entries, prepared):
+        projected = {}
+        for path, entry in entries.items():
+            if not entry.get("deleted"):
+                projected[path] = int(entry.get("size", 0))
+        for item in prepared:
+            if item["op"] == "put":
+                projected[item["path"]] = int(item["size"])
+            elif item["op"] == "rename":
+                size = projected.pop(item["path"], 0)
+                projected[item["new_path"]] = size
+            else:
+                projected.pop(item["path"], None)
+        total = sum(projected.values())
+        if total > self.max_folder_bytes:
+            raise QuotaExceeded(
+                "同步目录超过配额（上限 "
+                f"{self.max_folder_bytes // (1024 * 1024)} MB）"
+            )
+
+    def _blob_total_bytes_locked(self):
+        total = 0
+        try:
+            for prefix_dir in self.blobs_dir.iterdir():
+                if not prefix_dir.is_dir():
+                    continue
+                for blob in prefix_dir.iterdir():
+                    if not blob.is_file():
+                        continue
+                    try:
+                        total += blob.stat().st_size
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return total
+
+    def storage_usage(self):
+        with self._lock:
+            return {
+                "blob_bytes": self._blob_total_bytes_locked(),
+                "blob_bytes_limit": self.max_total_blob_bytes,
+                "folders": [self._summary(f) for f in self._data["folders"].values()],
+            }
+
+    def prune_unreferenced(self, grace_seconds=None):
+        grace = self.prune_grace_seconds if grace_seconds is None else float(grace_seconds)
+        with self._lock:
+            return self._prune_blobs_locked(grace)
+
     def _prune_blobs_locked(self, grace_seconds=24 * 3600):
         """清理未被当前清单引用的旧 blob（保留宽限期，避免误删刚上传未提交的）。"""
+        removed = 0
         try:
             referenced = set()
             for folder in self._data.get("folders", {}).values():
@@ -453,10 +531,12 @@ class FolderSyncStore:
                         if blob.stat().st_mtime > cutoff:
                             continue
                         blob.unlink()
+                        removed += 1
                     except OSError:
                         continue
         except OSError as exc:
             logger.warning("清理未引用 blob 失败: %s", exc)
+        return removed
 
 
 def get_folder_sync_store():

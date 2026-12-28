@@ -38,6 +38,7 @@ from server.core.folder_sync import (
     FolderNotFound,
     FolderSyncStore,
     InvalidChange,
+    QuotaExceeded,
     reset_folder_sync_store,
 )
 
@@ -297,6 +298,90 @@ class FolderSyncStoreTest(unittest.TestCase):
                 "op": "put", "path": "a.txt", "sha256": sha,
                 "size": 99, "mtime_ns": 1,
             }])
+
+    def test_folder_quota_enforced_on_commit(self):
+        import io
+
+        base = self.tmp.name + "/quota"
+        store = FolderSyncStore(base_dir=base, max_folder_bytes=10)
+        folder_id = store.create_folder("配额", "A")["folder_id"]
+
+        def save(data):
+            sha = _sha(data)
+            store.put_blob(folder_id, sha, io.BytesIO(data))
+            return sha
+
+        sha6 = save(b"123456")
+        sha4 = save(b"1234")
+        result = store.commit(folder_id, "A", 0, [{
+            "op": "put", "path": "a.bin", "sha256": sha6,
+            "size": 6, "mtime_ns": 1,
+        }])
+        self.assertEqual(result["status"], "ok")
+        summary = store.get_folder(folder_id)
+        self.assertEqual(summary["total_bytes"], 6)
+        self.assertEqual(summary["quota_bytes"], 10)
+
+        with self.assertRaises(QuotaExceeded):
+            store.commit(folder_id, "A", 1, [{
+                "op": "put", "path": "b.bin", "sha256": sha6,
+                "size": 6, "mtime_ns": 1,
+            }])
+        self.assertEqual(len(store.manifest(folder_id)["entries"]), 1)
+
+        # 覆盖已有路径不增加占用
+        store.commit(folder_id, "A", 1, [{
+            "op": "put", "path": "a.bin", "sha256": sha4,
+            "size": 4, "mtime_ns": 2,
+        }])
+        # 重命名不改变总量
+        store.commit(folder_id, "A", 2, [{
+            "op": "rename", "path": "a.bin", "new_path": "dir/c.bin",
+        }])
+        # 删除释放配额后可再上传
+        store.commit(folder_id, "A", 3, [{
+            "op": "put", "path": "b.bin", "sha256": sha6,
+            "size": 6, "mtime_ns": 3,
+        }])
+        store.commit(folder_id, "A", 4, [{"op": "delete", "path": "dir/c.bin"}])
+        final = store.commit(folder_id, "A", 5, [{
+            "op": "put", "path": "d.bin", "sha256": sha4,
+            "size": 4, "mtime_ns": 4,
+        }])
+        self.assertEqual(final["status"], "ok")
+        self.assertEqual(store.get_folder(folder_id)["total_bytes"], 10)
+
+    def test_blob_capacity_rejects_and_prunes_unreferenced(self):
+        import io
+
+        base = self.tmp.name + "/cap"
+        store = FolderSyncStore(
+            base_dir=base, max_total_blob_bytes=10, prune_grace_seconds=3600
+        )
+        folder_id = store.create_folder("容量", "A")["folder_id"]
+        sha_a = _sha(b"A" * 8)
+        sha_b = _sha(b"B" * 8)
+        store.put_blob(folder_id, sha_a, io.BytesIO(b"A" * 8))
+        store.commit(folder_id, "A", 0, [{
+            "op": "put", "path": "a.bin", "sha256": sha_a,
+            "size": 8, "mtime_ns": 1,
+        }])
+        with self.assertRaises(QuotaExceeded):
+            store.put_blob(folder_id, sha_b, io.BytesIO(b"B" * 8))
+        usage = store.storage_usage()
+        self.assertEqual(usage["blob_bytes"], 8)
+        self.assertEqual(usage["blob_bytes_limit"], 10)
+
+        # 已引用 blob 不会被清理
+        self.assertEqual(store.prune_unreferenced(grace_seconds=-1), 0)
+
+        # 删除引用后，宽限期内保留，超出宽限期才清理并释放容量
+        store.commit(folder_id, "A", 1, [{"op": "delete", "path": "a.bin"}])
+        self.assertEqual(store.prune_unreferenced(grace_seconds=3600), 0)
+        self.assertEqual(store.prune_unreferenced(grace_seconds=0), 1)
+        store.put_blob(folder_id, sha_b, io.BytesIO(b"B" * 8))
+        self.assertEqual(store.storage_usage()["blob_bytes"], 8)
+
 
 
 class PlanSyncTest(unittest.TestCase):
@@ -559,6 +644,69 @@ class FolderSyncIntegrationTest(unittest.TestCase):
             json={"name": "x"}, timeout=5,
         )
         self.assertEqual(resp.status_code, 403)
+
+    def test_quota_errors_return_507(self):
+        store = FolderSyncStore(
+            base_dir=self.root / "server-quota",
+            max_folder_bytes=4,
+            max_total_blob_bytes=5,
+        )
+        reset_folder_sync_store(store)
+        resp = requests.post(
+            f"{self.center.url}/folder_sync/create",
+            json={"name": "小配额", "device": "PC-A"},
+            headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(resp.status_code, 200)
+        folder_id = resp.json()["folder_id"]
+
+        big = b"123456"
+        resp = requests.put(
+            f"{self.center.url}/folder_sync/blob/{folder_id}/{_sha(big)}",
+            data=big, headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(resp.status_code, 507)
+
+        part1 = b"123"
+        resp = requests.put(
+            f"{self.center.url}/folder_sync/blob/{folder_id}/{_sha(part1)}",
+            data=part1, headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(resp.status_code, 200)
+        part2 = b"45"
+        resp = requests.put(
+            f"{self.center.url}/folder_sync/blob/{folder_id}/{_sha(part2)}",
+            data=part2, headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(resp.status_code, 200)
+        resp = requests.post(
+            f"{self.center.url}/folder_sync/commit",
+            json={
+                "folder_id": folder_id,
+                "device": "PC-A",
+                "base_revision": 0,
+                "changes": [{
+                    "op": "put", "path": "a.bin",
+                    "sha256": _sha(part1), "size": 3, "mtime_ns": 1,
+                }],
+            },
+            headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(resp.status_code, 200)
+        resp = requests.post(
+            f"{self.center.url}/folder_sync/commit",
+            json={
+                "folder_id": folder_id,
+                "device": "PC-A",
+                "base_revision": 1,
+                "changes": [{
+                    "op": "put", "path": "b.bin",
+                    "sha256": _sha(part2), "size": 2, "mtime_ns": 1,
+                }],
+            },
+            headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(resp.status_code, 507)
 
     def test_bidirectional_sync_and_conflict_copy(self):
         engine_a = self._engine("PC-A", self.dir_a, self.root / "client_a")

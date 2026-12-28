@@ -52,6 +52,7 @@ from server.core.folder_sync import (
     BlobTooLarge,
     FolderNotFound,
     InvalidChange,
+    QuotaExceeded,
     get_folder_sync_store,
 )
 from common.folder_sync_utils import FOLDER_SYNC_MAX_FILE_BYTES, is_valid_sha256
@@ -2382,6 +2383,8 @@ def folder_sync_put_blob(folder_id, sha256):
         return jsonify({"status": "error", "message": str(exc)}), 404
     except BlobTooLarge as exc:
         return jsonify({"status": "error", "message": str(exc)}), 413
+    except QuotaExceeded as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 507
     except (BlobHashError, InvalidChange) as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
     return jsonify({
@@ -2456,6 +2459,8 @@ def folder_sync_commit():
         )
     except FolderNotFound as exc:
         return jsonify({"status": "error", "message": str(exc)}), 404
+    except QuotaExceeded as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 507
     except InvalidChange as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
     status_code = 409 if result.get("status") == "conflict" else 200

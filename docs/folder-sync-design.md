@@ -342,6 +342,9 @@ PC-A 客户端进程                          中心服务端(Flask)            
 
 1. **MVP（本次）**：协议常量/工具、服务端存储与 API、客户端引擎与服务、ConfigManager 字段、
    QML 卡与管理槽、单元/集成测试、README 更新。
-2. **后续**：多目录配额与 blob 容量管理。
+2. **后续**：暂无（MVP 与候选扩展均已完成）。
    （已落地：服务端 `notify_clients`/FileServer 唤醒、Android SAF 目录参与、重命名识别（按哈希）、
-   仅上传/仅下载模式、回收站式删除、同步历史/审计记录。）
+   仅上传/仅下载模式、回收站式删除、同步历史/审计记录、多目录配额与 blob 容量清理：
+   每个目录逻辑配额默认 10 GiB（`max_folder_bytes`，`/folder_sync/folders` 返回 `total_bytes`/
+   `quota_bytes`），服务端 blob 总容量默认 50 GiB（`max_total_blob_bytes`），上传时自动先清理
+   未引用旧 blob（宽限期默认 24h，`prune_grace_seconds`），超配额返回 HTTP 507。）
