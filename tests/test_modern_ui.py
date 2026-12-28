@@ -182,6 +182,22 @@ class TestModernUiCompatibility(unittest.TestCase):
         # 二维码改用内置 PNG 编码写入，Pillow 仅测试用，打包时排除
         self.assertIn("--exclude-module=PIL", command)
 
+    def test_verify_packaged_payload_requires_qml_and_qtquick_files(self):
+        build = importlib.import_module("release.build")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            with self.assertRaises(RuntimeError) as ctx:
+                build.verify_packaged_payload(root)
+            self.assertIn("Main.qml", str(ctx.exception))
+            for relative in build.REQUIRED_PACKAGED_FILES:
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"x")
+            self.assertEqual(
+                build.verify_packaged_payload(root),
+                len(build.REQUIRED_PACKAGED_FILES),
+            )
+
     def test_build_embeds_dpi_aware_manifest(self):
         """缺 manifest 时进程会被 DPI 虚拟化，200% 缩放下界面直接糊掉。"""
         build = importlib.import_module("release.build")

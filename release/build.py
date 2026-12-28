@@ -204,6 +204,32 @@ PRUNABLE_GLOBS = (
 )
 
 
+REQUIRED_PACKAGED_FILES = (
+    "SyncClipboard.exe",
+    "_internal/gui/qml_prototype/qml/Main.qml",
+    "_internal/gui/qml_prototype/qml/PairingOverlay.qml",
+    "_internal/gui/qml_prototype/qml/OverviewPage.qml",
+    "_internal/PySide6/Qt6Qml.dll",
+    "_internal/PySide6/Qt6Quick.dll",
+    "_internal/PySide6/plugins/platforms/qwindows.dll",
+    "_internal/PySide6/qml/QtQuick/qtquick2plugin.dll",
+    "_internal/PySide6/qml/QtQuick/Window/quickwindowplugin.dll",
+)
+
+
+def verify_packaged_payload(app_dir=None):
+    """确认裁剪后仍保留 QML 入口、QtQuick 与平台插件，避免打包版白屏。"""
+    base = Path(app_dir or APP_DIR)
+    missing = [
+        relative for relative in REQUIRED_PACKAGED_FILES if not (base / relative).is_file()
+    ]
+    if missing:
+        raise RuntimeError(
+            "打包产物缺少运行所需文件：\n  " + "\n  ".join(missing)
+        )
+    return len(REQUIRED_PACKAGED_FILES)
+
+
 def prune_qt_payload(app_dir=None):
     """裁剪打包产物里确定用不到的内容，返回释放的字节数。
 
