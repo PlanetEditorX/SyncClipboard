@@ -15,6 +15,7 @@ from pathlib import Path
 import requests
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
+from common.folder_sync_utils import is_valid_folder_id
 from common.log_files import DEFAULT_SOURCE, LOG_SOURCES, read_log
 from common.updater import (
     APP_VERSION,
@@ -301,6 +302,8 @@ class Backend(QObject):
         self._text_mode = "both"
         self._file_mode = "both"
         self._folder_enabled = True
+        self._synced_folders = []
+        self._folder_sync_status = {}
         self._folder_zip_gb = "10"
         self._folder_file_count = "3000"
         self._folder_confirm_timeout = "15"
@@ -378,6 +381,7 @@ class Backend(QObject):
             self._auto_start = False
             self._manager = None
         self._load_outbox_count()
+        self._load_folder_sync_status()
         self._prepare_pairing()
 
         self._pollResult.connect(self._apply_poll)
@@ -455,6 +459,10 @@ class Backend(QObject):
         self._text_mode = str(getattr(manager, "text_sync_mode", "both") or "both")
         self._file_mode = str(getattr(manager, "file_sync_mode", "both") or "both")
         self._folder_enabled = bool(getattr(manager, "folder_sync_enabled", True))
+        self._synced_folders = [
+            dict(item) for item in (getattr(manager, "synced_folders", []) or [])
+            if isinstance(item, dict)
+        ]
         self._folder_zip_gb = _num_text(getattr(manager, "folder_zip_confirm_gb", 10))
         self._folder_file_count = _num_text(getattr(manager, "folder_file_count_confirm", 3000))
         self._folder_confirm_timeout = _num_text(
@@ -499,6 +507,76 @@ class Backend(QObject):
             self._outbox_count = len(data) if isinstance(data, list) else 0
         except (OSError, json.JSONDecodeError):
             self._outbox_count = 0
+
+    def _load_folder_sync_status(self):
+        path = Path(BASE_DIR) / "latest" / "folder_sync" / "status.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            self._folder_sync_status = {}
+            return
+        status = {}
+        for row in (data.get("folders") or []) if isinstance(data, dict) else []:
+            if isinstance(row, dict) and row.get("folder_id"):
+                status[str(row["folder_id"])] = row
+        self._folder_sync_status = status
+
+    def _synced_folders_view(self):
+        view = []
+        for item in self._synced_folders:
+            row = dict(item)
+            folder_id = str(row.get("folder_id") or "")
+            status = self._folder_sync_status.get(folder_id) or {}
+            enabled = bool(row.get("enabled", True))
+            if not enabled:
+                row["state"] = "paused"
+            elif status.get("state") == "error":
+                row["state"] = "error"
+            elif status.get("state") == "syncing":
+                row["state"] = "syncing"
+            else:
+                row["state"] = "idle"
+            row["lastSyncAt"] = str(status.get("last_sync_at") or "")
+            row["lastError"] = str(status.get("last_error") or "")
+            row["pushed"] = int(status.get("pushed") or 0)
+            row["pulled"] = int(status.get("pulled") or 0)
+            row["conflicts"] = int(status.get("conflicts") or 0)
+            view.append(row)
+        return view
+
+    def _server_base_url(self):
+        host = str(self._server_host or "").strip()
+        if host.lower() in {"127.0.0.1", "localhost", "::1", "[::1]", ""}:
+            host = "127.0.0.1"
+        return f"http://{host}:{self._server_port}"
+
+    def _apply_synced_folders(self, updated, message):
+        if self.demo or self._manager is None:
+            self.toast.emit("演示模式：未写入配置")
+            return False
+        if not self._manager.update_client_config({"synced_folders": updated}):
+            self.toast.emit("同步目录配置保存失败，请查看日志")
+            return False
+        self._synced_folders = [
+            dict(item) for item in (getattr(self._manager, "synced_folders", []) or [])
+            if isinstance(item, dict)
+        ]
+        restart_note = ""
+        if self._manager_arg is not None:
+            try:
+                state = self._manager_arg.get_service_state()
+            except Exception:  # noqa: BLE001
+                state = {}
+            if state.get("client_enabled"):
+                try:
+                    if self._manager_arg.restart_client_async():
+                        restart_note = "，正在重启客户端…"
+                except Exception:  # noqa: BLE001
+                    restart_note = ""
+        self.changed.emit()
+        self.toast.emit(f"{message}{restart_note}")
+        self.refresh()
+        return True
 
     def _prepare_pairing(self):
         if self._manager is None and not self.demo:
@@ -744,6 +822,7 @@ class Backend(QObject):
         self._clients_summary = str(data.get("clientsSummary") or "")
         self._update_service_state()
         self._load_outbox_count()
+        self._load_folder_sync_status()
         self.changed.emit()
 
     # ------------------------------------------------------------------ doctor
@@ -1635,6 +1714,191 @@ class Backend(QObject):
             self._text_mode, self._file_mode, None, overrides,
         )
 
+    # ------------------------------------------------------------------ 持续同步目录
+    @Slot(result=str)
+    def choose_folder_sync_directory(self):
+        if self.demo:
+            self.toast.emit("演示模式：不打开目录选择器")
+            return ""
+        from PySide6.QtWidgets import QFileDialog
+
+        start = str(Path.home())
+        try:
+            path = QFileDialog.getExistingDirectory(None, "选择要持续同步的本地目录", start)
+        except Exception as exc:  # noqa: BLE001
+            self.toast.emit(f"无法打开目录选择器：{exc}")
+            return ""
+        return str(path or "")
+
+    @Slot(str, str, result=bool)
+    def create_folder_sync(self, name, path):
+        folder_path = str(path or "").strip()
+        if not folder_path or not Path(folder_path).is_dir():
+            self.toast.emit("请选择一个存在的本地目录")
+            return False
+        folder_name = str(name or "").strip() or Path(folder_path).name or "同步目录"
+        if self.demo:
+            self.toast.emit("演示模式：未创建同步目录")
+            return False
+        try:
+            resp = requests.post(
+                f"{self._server_base_url()}/folder_sync/create",
+                json={"name": folder_name, "device": self._local_name},
+                headers={"key": self._key},
+                timeout=(2, 5),
+            )
+        except requests.RequestException as exc:
+            self.toast.emit(f"连接服务端失败：{exc}")
+            return False
+        if resp.status_code != 200:
+            self.toast.emit(f"创建同步目录失败（HTTP {resp.status_code}）")
+            return False
+        try:
+            data = resp.json()
+        except ValueError:
+            self.toast.emit("服务端返回格式异常")
+            return False
+        folder_id = str(data.get("folder_id") or "")
+        if data.get("status") != "ok" or not is_valid_folder_id(folder_id):
+            self.toast.emit("服务端未返回有效的同步目录 ID")
+            return False
+        interval = int(getattr(self._manager, "folder_sync_interval_seconds", 15) or 15)
+        updated = list(self._synced_folders)
+        updated.append({
+            "folder_id": folder_id,
+            "name": folder_name,
+            "path": folder_path,
+            "enabled": True,
+            "sync_deletes": False,
+            "interval_seconds": interval,
+        })
+        return self._apply_synced_folders(
+            updated, f"已创建并加入同步目录，ID：{folder_id}"
+        )
+
+    @Slot(str, str, result=bool)
+    def join_folder_sync(self, folder_id, path):
+        folder_id = str(folder_id or "").strip()
+        folder_path = str(path or "").strip()
+        if not is_valid_folder_id(folder_id):
+            self.toast.emit("同步目录 ID 格式不正确")
+            return False
+        if not folder_path or not Path(folder_path).is_dir():
+            self.toast.emit("请选择一个存在的本地目录")
+            return False
+        if any(item.get("folder_id") == folder_id for item in self._synced_folders):
+            self.toast.emit("该同步目录已经加入")
+            return False
+        if self.demo:
+            self.toast.emit("演示模式：未加入同步目录")
+            return False
+        try:
+            resp = requests.get(
+                f"{self._server_base_url()}/folder_sync/manifest/{folder_id}",
+                headers={"key": self._key},
+                timeout=(2, 5),
+            )
+        except requests.RequestException as exc:
+            self.toast.emit(f"连接服务端失败：{exc}")
+            return False
+        if resp.status_code == 404:
+            self.toast.emit("服务端不存在该同步目录")
+            return False
+        if resp.status_code != 200:
+            self.toast.emit(f"查询同步目录失败（HTTP {resp.status_code}）")
+            return False
+        try:
+            data = resp.json()
+        except ValueError:
+            self.toast.emit("服务端返回格式异常")
+            return False
+        if data.get("status") != "ok":
+            self.toast.emit("同步目录信息异常")
+            return False
+        name = str(data.get("name") or Path(folder_path).name or folder_id)
+        interval = int(getattr(self._manager, "folder_sync_interval_seconds", 15) or 15)
+        updated = list(self._synced_folders)
+        updated.append({
+            "folder_id": folder_id,
+            "name": name,
+            "path": folder_path,
+            "enabled": True,
+            "sync_deletes": False,
+            "interval_seconds": interval,
+        })
+        return self._apply_synced_folders(updated, f"已加入同步目录「{name}」")
+
+    @Slot(str, result=bool)
+    def remove_folder_sync(self, folder_id):
+        folder_id = str(folder_id or "").strip()
+        updated = [item for item in self._synced_folders
+                   if item.get("folder_id") != folder_id]
+        if len(updated) == len(self._synced_folders):
+            return False
+        return self._apply_synced_folders(updated, "已移除同步目录（本地文件保留）")
+
+    @Slot(str, bool, result=bool)
+    def toggle_folder_sync(self, folder_id, enabled):
+        folder_id = str(folder_id or "").strip()
+        updated = []
+        found = False
+        for item in self._synced_folders:
+            row = dict(item)
+            if row.get("folder_id") == folder_id:
+                row["enabled"] = bool(enabled)
+                found = True
+            updated.append(row)
+        if not found:
+            return False
+        return self._apply_synced_folders(
+            updated, "同步目录已启用" if enabled else "同步目录已暂停"
+        )
+
+    @Slot(str, bool, result=bool)
+    def set_folder_sync_deletes(self, folder_id, enabled):
+        folder_id = str(folder_id or "").strip()
+        updated = []
+        found = False
+        for item in self._synced_folders:
+            row = dict(item)
+            if row.get("folder_id") == folder_id:
+                row["sync_deletes"] = bool(enabled)
+                found = True
+            updated.append(row)
+        if not found:
+            return False
+        return self._apply_synced_folders(
+            updated, "删除传播已开启" if enabled else "删除不传播"
+        )
+
+    @Slot(str, result=bool)
+    def sync_folder_now(self, folder_id):
+        folder_id = str(folder_id or "").strip()
+        if not is_valid_folder_id(folder_id):
+            return False
+        if self.demo:
+            self.toast.emit("演示模式：未触发同步")
+            return False
+        if not any(item.get("folder_id") == folder_id for item in self._synced_folders):
+            return False
+        trigger_dir = Path(BASE_DIR) / "latest" / "folder_sync" / "trigger"
+        try:
+            trigger_dir.mkdir(parents=True, exist_ok=True)
+            (trigger_dir / folder_id).write_text("1", encoding="utf-8")
+        except OSError as exc:
+            self.toast.emit(f"触发同步失败：{exc}")
+            return False
+        self.toast.emit("已请求立即同步")
+        return True
+
+    @Slot(str, result=bool)
+    def open_folder_sync_path(self, folder_id):
+        folder_id = str(folder_id or "").strip()
+        for item in self._synced_folders:
+            if item.get("folder_id") == folder_id:
+                return open_path(item.get("path") or "")
+        return False
+
     # ------------------------------------------------------------------ properties
     def _prop(self, name, getter_type, attr):
         return Property(getter_type, lambda: getattr(self, attr), notify=self.changed)
@@ -1696,6 +1960,9 @@ class Backend(QObject):
     textMode = Property(str, lambda self: self._text_mode, notify=changed)
     fileMode = Property(str, lambda self: self._file_mode, notify=changed)
     folderSyncEnabled = Property(bool, lambda self: self._folder_enabled, notify=changed)
+    syncedFolders = Property(
+        "QVariantList", lambda self: self._synced_folders_view(), notify=changed
+    )
     folderZipConfirmGb = Property(str, lambda self: self._folder_zip_gb, notify=changed)
     folderFileCountConfirm = Property(str, lambda self: self._folder_file_count, notify=changed)
     folderConfirmTimeoutSeconds = Property(

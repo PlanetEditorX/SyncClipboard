@@ -84,6 +84,9 @@ class TestConfigManager(unittest.TestCase):
                 "share_download_limit": 1,
                 "folder_confirm_timeout_seconds": 15,
                 "notify_remote_push": True,
+                "folder_sync_interval_seconds": 15,
+                "folder_sync_max_file_mb": 2048,
+                "synced_folders": [],
                 "update_source": "direct",
                 "update_mirror_prefix": "https://gh-proxy.com",
                 "update_proxy": ""

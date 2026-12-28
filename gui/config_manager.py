@@ -8,6 +8,11 @@ import tempfile
 import threading
 from pathlib import Path
 from common.sync_modes import MODE_BOTH, normalize_mode
+from common.folder_sync_utils import (
+    FOLDER_SYNC_DEFAULT_INTERVAL,
+    FOLDER_SYNC_MAX_FILE_BYTES,
+    is_valid_folder_id,
+)
 from common.utils import BASE_DIR
 from gui.main_window import (
     DEFAULT_FILE_SHARE_TTL_MINUTES,
@@ -65,6 +70,10 @@ class ConfigManager:
         self.folder_confirm_timeout_seconds = DEFAULT_FOLDER_CONFIRM_TIMEOUT_SECONDS
         # 服务器派发到本机客户端的同步是否也弹通知
         self.notify_remote_push = DEFAULT_NOTIFY_REMOTE_PUSH
+        # ---- 持续文件夹同步（PC↔PC，见 docs/folder-sync-design.md）----
+        self.folder_sync_interval_seconds = FOLDER_SYNC_DEFAULT_INTERVAL
+        self.folder_sync_max_file_mb = FOLDER_SYNC_MAX_FILE_BYTES // (1024 * 1024)
+        self.synced_folders = []
         # ---- 检查更新的网络路径（direct / mirror / manual）----
         self.update_source = DEFAULT_UPDATE_SOURCE
         self.update_mirror_prefix = DEFAULT_UPDATE_MIRROR_PREFIX
@@ -176,6 +185,9 @@ class ConfigManager:
                 "share_download_limit": DEFAULT_SHARE_DOWNLOAD_LIMIT,
                 "folder_confirm_timeout_seconds": DEFAULT_FOLDER_CONFIRM_TIMEOUT_SECONDS,
                 "notify_remote_push": DEFAULT_NOTIFY_REMOTE_PUSH,
+                "folder_sync_interval_seconds": FOLDER_SYNC_DEFAULT_INTERVAL,
+                "folder_sync_max_file_mb": FOLDER_SYNC_MAX_FILE_BYTES // (1024 * 1024),
+                "synced_folders": [],
                 "update_source": DEFAULT_UPDATE_SOURCE,
                 "update_mirror_prefix": DEFAULT_UPDATE_MIRROR_PREFIX,
                 "update_proxy": DEFAULT_UPDATE_PROXY,
@@ -226,6 +238,9 @@ class ConfigManager:
             "share_download_limit": DEFAULT_SHARE_DOWNLOAD_LIMIT,
             "folder_confirm_timeout_seconds": DEFAULT_FOLDER_CONFIRM_TIMEOUT_SECONDS,
             "notify_remote_push": DEFAULT_NOTIFY_REMOTE_PUSH,
+            "folder_sync_interval_seconds": FOLDER_SYNC_DEFAULT_INTERVAL,
+            "folder_sync_max_file_mb": FOLDER_SYNC_MAX_FILE_BYTES // (1024 * 1024),
+            "synced_folders": [],
             "update_source": DEFAULT_UPDATE_SOURCE,
             "update_mirror_prefix": DEFAULT_UPDATE_MIRROR_PREFIX,
             "update_proxy": DEFAULT_UPDATE_PROXY,
@@ -308,6 +323,27 @@ class ConfigManager:
         self.notify_remote_push = self._coerce_bool(
             config.get("notify_remote_push"), DEFAULT_NOTIFY_REMOTE_PUSH
         )
+        interval = int(
+            self._coerce_number(
+                config.get("folder_sync_interval_seconds"),
+                FOLDER_SYNC_DEFAULT_INTERVAL,
+            )
+        )
+        self.folder_sync_interval_seconds = (
+            interval if 5 <= interval <= 3600 else FOLDER_SYNC_DEFAULT_INTERVAL
+        )
+        max_mb = int(
+            self._coerce_number(
+                config.get("folder_sync_max_file_mb"),
+                FOLDER_SYNC_MAX_FILE_BYTES // (1024 * 1024),
+            )
+        )
+        self.folder_sync_max_file_mb = (
+            max_mb if 1 <= max_mb <= 10240 else FOLDER_SYNC_MAX_FILE_BYTES // (1024 * 1024)
+        )
+        self.synced_folders = self._normalize_synced_folders(
+            config.get("synced_folders"), self.folder_sync_interval_seconds
+        )
         source_mode = str(
             config.get("update_source") or DEFAULT_UPDATE_SOURCE
         ).strip().lower()
@@ -336,6 +372,40 @@ class ConfigManager:
             f"更新源={self.update_source}"
         )
         return True
+
+    @staticmethod
+    def _normalize_synced_folders(value, default_interval):
+        """校验持续同步目录配置，丢弃非法项并按 folder_id 去重。"""
+        if not isinstance(value, list):
+            return []
+        result = []
+        seen = set()
+        for raw in value:
+            if not isinstance(raw, dict):
+                continue
+            folder_id = str(raw.get("folder_id") or "").strip()
+            path = str(raw.get("path") or "").strip()
+            if not is_valid_folder_id(folder_id) or not path or folder_id in seen:
+                continue
+            seen.add(folder_id)
+            name = str(raw.get("name") or Path(path).name or folder_id).strip()[:80]
+            try:
+                interval = int(raw.get("interval_seconds") or default_interval)
+            except (TypeError, ValueError):
+                interval = default_interval
+            if not 5 <= interval <= 3600:
+                interval = default_interval
+            result.append({
+                "folder_id": folder_id,
+                "name": name,
+                "path": path,
+                "enabled": ConfigManager._coerce_bool(raw.get("enabled"), True),
+                "sync_deletes": ConfigManager._coerce_bool(
+                    raw.get("sync_deletes"), False
+                ),
+                "interval_seconds": interval,
+            })
+        return result
 
     @staticmethod
     def _coerce_bool(value, default):
@@ -389,6 +459,12 @@ class ConfigManager:
                     self.folder_confirm_timeout_seconds
                 ),
                 "notify_remote_push": bool(self.notify_remote_push),
+                "folder_sync_interval_seconds": int(self.folder_sync_interval_seconds),
+                "folder_sync_max_file_mb": int(self.folder_sync_max_file_mb),
+                "synced_folders": self._normalize_synced_folders(
+                    getattr(self, "synced_folders", []),
+                    int(self.folder_sync_interval_seconds),
+                ),
                 "update_source": self.update_source,
                 "update_mirror_prefix": self.update_mirror_prefix,
                 "update_proxy": self.update_proxy,
@@ -419,6 +495,9 @@ class ConfigManager:
             "share_download_limit",
             "folder_confirm_timeout_seconds",
             "notify_remote_push",
+            "folder_sync_interval_seconds",
+            "folder_sync_max_file_mb",
+            "synced_folders",
             "update_source",
             "update_mirror_prefix",
             "update_proxy",
