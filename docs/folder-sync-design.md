@@ -290,6 +290,8 @@ PC-A 客户端进程                          中心服务端(Flask)            
 - 状态展示（QML 后端从 `latest/folder_sync/status.json` 读取，由客户端进程周期写入）：
   每个目录 `{folder_id, name, path, state: idle|syncing|error|paused, last_sync_at, last_error,
   pending_up, pending_down, conflicts}`。
+- 安卓 SAF 客户端（`FolderSyncAndroid.kt`）同样按哈希识别本地/远端改名：本地改名提交 `rename`
+  或跳过上传，远端改名通过增量清单中的 tombstone 匹配后本地复制/移动，不重复下载。
 - 同步历史/审计：每个目录一份 `latest/folder_sync/history/<folder_id>.json`（最多保留最近
   200 条），每条记录 `time/folder_id/name/device/direction/revision/pushed/pulled/renamed/
   deleted_local/deleted_remote/conflicts/attempts` 以及明细 `items`（`action`: upload/download/

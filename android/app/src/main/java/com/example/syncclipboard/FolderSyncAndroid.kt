@@ -101,12 +101,27 @@ class AndroidFolderSyncManager(
         val size: Long,
         val mtimeNs: Long,
         val doc: DocumentFile,
+        val skipUpload: Boolean = false,
     )
 
     private data class Pull(
         val path: String,
         val sha: String,
         val mtimeNs: Long,
+    )
+
+    private data class RenameOp(
+        val path: String,
+        val newPath: String,
+        val sha: String,
+        val size: Long,
+        val mtimeNs: Long,
+    )
+
+    private data class LocalRename(
+        val from: String,
+        val to: String,
+        val deleteSource: Boolean,
     )
 
     fun createFolder(name: String, treeUri: String): AndroidFolderEntry? {
@@ -172,13 +187,22 @@ class AndroidFolderSyncManager(
                 val path = item.optString("path")
                 if (path.isNotBlank()) remote[path] = item
             }
+            val sinceRevision = if (attempt == 1) revision else manifestRevision
+            val remoteDelta = fetchDelta(client, entry, sinceRevision, manifestRevision)
             val baseline = state.optJSONObject("files") ?: JSONObject()
             val plan = buildPlan(
-                root, entry, local, baseline, remote,
-                if (attempt == 1) revision else manifestRevision,
+                root, entry, local, baseline, remote, sinceRevision, remoteDelta,
             )
             executePlan(client, entry, root, local, plan)
             val changes = JSONArray()
+            plan.renames.forEach { rename ->
+                changes.put(
+                    JSONObject()
+                        .put("op", "rename")
+                        .put("path", rename.path)
+                        .put("new_path", rename.newPath)
+                )
+            }
             plan.pushes.forEach { push ->
                 changes.put(
                     JSONObject()
@@ -211,10 +235,12 @@ class AndroidFolderSyncManager(
             }
             saveState(entry.folderId, newRevision, plan.newBaseline, scanCache)
             if (plan.pushes.isNotEmpty() || plan.pulls.isNotEmpty() ||
-                plan.deletesLocal.isNotEmpty() || plan.deletesRemote.isNotEmpty()
+                plan.deletesLocal.isNotEmpty() || plan.deletesRemote.isNotEmpty() ||
+                plan.renames.isNotEmpty() || plan.localRenames.isNotEmpty()
             ) {
                 log(
                     "同步目录 ${entry.name}：上传 ${plan.pushes.size} / 下载 ${plan.pulls.size} / " +
+                        "重命名 ${plan.renames.size + plan.localRenames.size} / " +
                         "删本地 ${plan.deletesLocal.size} / 删远端 ${plan.deletesRemote.size}（rev $newRevision）",
                     false,
                 )
@@ -224,11 +250,32 @@ class AndroidFolderSyncManager(
         throw IOException("多次重试后仍无法提交")
     }
 
+    private fun fetchDelta(
+        client: ProtocolClient,
+        entry: AndroidFolderEntry,
+        sinceRevision: Long,
+        manifestRevision: Long,
+    ): Map<String, JSONObject> {
+        if (sinceRevision <= 0L || sinceRevision >= manifestRevision) return emptyMap()
+        val delta = client.folderManifest(entry.folderId, sinceRevision)
+        if (delta.optString("status") != "ok") return emptyMap()
+        val result = linkedMapOf<String, JSONObject>()
+        val array = delta.optJSONArray("entries") ?: JSONArray()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val path = item.optString("path")
+            if (path.isNotBlank()) result[path] = item
+        }
+        return result
+    }
+
     private data class Plan(
         val pushes: MutableList<Push> = mutableListOf(),
         val pulls: MutableList<Pull> = mutableListOf(),
         val deletesLocal: MutableList<String> = mutableListOf(),
         val deletesRemote: MutableList<String> = mutableListOf(),
+        val renames: MutableList<RenameOp> = mutableListOf(),
+        val localRenames: MutableList<LocalRename> = mutableListOf(),
         val newBaseline: JSONObject = JSONObject(),
     )
 
@@ -239,6 +286,7 @@ class AndroidFolderSyncManager(
         baseline: JSONObject,
         remote: Map<String, JSONObject>,
         revision: Long,
+        remoteDelta: Map<String, JSONObject>,
     ): Plan {
         val plan = Plan()
         val direction = entry.direction
@@ -262,7 +310,10 @@ class AndroidFolderSyncManager(
         }
 
         if (direction == "download") {
+            val handled = mutableSetOf<String>()
+            detectRemoteRenames(entry, local, baseline, remote, remoteDelta, plan, handled)
             for ((path, item) in remote) {
+                if (path in handled) continue
                 val remoteSha = item.optString("sha256")
                 val remoteSize = item.optLong("size", 0L)
                 val remoteMtime = item.optLong("mtime_ns", 0L)
@@ -280,6 +331,7 @@ class AndroidFolderSyncManager(
                 plan.pulls += Pull(path, remoteSha, remoteMtime)
             }
             for (path in baseline.keys().asSequence().toList()) {
+                if (path in handled) continue
                 if (path in remote) continue
                 val base = baseline.optJSONObject(path)
                 plan.newBaseline.remove(path)
@@ -290,9 +342,12 @@ class AndroidFolderSyncManager(
             return plan
         }
 
+        val handled = detectLocalRenames(entry, local, baseline, remote, plan)
+        detectRemoteRenames(entry, local, baseline, remote, remoteDelta, plan, handled)
         val baselineKeys = baseline.keys().asSequence().toList()
         val allPaths = (local.keys + baselineKeys + remote.keys).toSet().sorted()
         for (path in allPaths) {
+            if (path in handled) continue
             val lf = local[path]
             val base = baseline.optJSONObject(path)
             val remoteItem = remote[path]
@@ -379,6 +434,116 @@ class AndroidFolderSyncManager(
         return plan
     }
 
+    private fun detectLocalRenames(
+        entry: AndroidFolderEntry,
+        local: Map<String, LocalFile>,
+        baseline: JSONObject,
+        remote: Map<String, JSONObject>,
+        plan: Plan,
+    ): MutableSet<String> {
+        val handled = mutableSetOf<String>()
+        val newBySha = mutableMapOf<String, MutableList<String>>()
+        for (path in local.keys.sorted()) {
+            if (baseline.has(path)) continue
+            val lf = local[path] ?: continue
+            newBySha.getOrPut(lf.sha) { mutableListOf() }.add(path)
+        }
+        for (oldPath in baseline.keys().asSequence().toList().sorted()) {
+            if (oldPath in handled || local.containsKey(oldPath)) continue
+            val base = baseline.optJSONObject(oldPath) ?: continue
+            if (base.optString("state", "synced") != "synced") continue
+            val baseSha = base.optString("sha256")
+            if (baseSha.isBlank()) continue
+            val remoteOld = remote[oldPath]
+            if (remoteOld == null || remoteOld.optString("sha256") != baseSha) continue
+            val candidates = newBySha[baseSha] ?: continue
+            val newPath = candidates.firstOrNull { it !in handled } ?: continue
+            val lf = local[newPath] ?: continue
+            handled.add(oldPath)
+            handled.add(newPath)
+            if (entry.syncDeletes) {
+                plan.renames += RenameOp(oldPath, newPath, lf.sha, lf.size, lf.mtimeNs)
+                plan.newBaseline.put(newPath, meta(lf.sha, lf.size, lf.mtimeNs))
+            } else {
+                plan.pushes += Push(
+                    newPath, lf.sha, lf.size, lf.mtimeNs, lf.doc, skipUpload = true,
+                )
+                plan.newBaseline.put(newPath, meta(lf.sha, lf.size, lf.mtimeNs))
+                plan.newBaseline.put(
+                    oldPath,
+                    meta(
+                        baseSha,
+                        base.optLong("size", 0L),
+                        base.optLong("mtime_ns", 0L),
+                        "local_absent",
+                    ),
+                )
+            }
+        }
+        return handled
+    }
+
+    private fun detectRemoteRenames(
+        entry: AndroidFolderEntry,
+        local: Map<String, LocalFile>,
+        baseline: JSONObject,
+        remote: Map<String, JSONObject>,
+        remoteDelta: Map<String, JSONObject>,
+        plan: Plan,
+        handled: MutableSet<String>,
+    ) {
+        val deletedBySha = mutableMapOf<String, MutableList<String>>()
+        for ((path, item) in remoteDelta) {
+            if (!item.optBoolean("deleted", false)) continue
+            if (path in handled) continue
+            val base = baseline.optJSONObject(path) ?: continue
+            if (base.optString("state", "synced") != "synced") continue
+            val baseSha = base.optString("sha256")
+            if (baseSha.isBlank()) continue
+            deletedBySha.getOrPut(baseSha) { mutableListOf() }.add(path)
+        }
+        for (newPath in remote.keys.sorted()) {
+            if (newPath in handled || baseline.has(newPath) || local.containsKey(newPath)) continue
+            val item = remote[newPath] ?: continue
+            val sha = item.optString("sha256")
+            if (sha.isBlank()) continue
+            val candidates = deletedBySha[sha] ?: continue
+            var oldPath: String? = null
+            for (old in candidates) {
+                if (old in handled) continue
+                val lfOld = local[old] ?: continue
+                val baseOld = baseline.optJSONObject(old) ?: continue
+                if (lfOld.sha == baseOld.optString("sha256")) {
+                    oldPath = old
+                    break
+                }
+            }
+            if (oldPath == null) continue
+            val matchedOld = oldPath
+            handled.add(matchedOld)
+            handled.add(newPath)
+            plan.newBaseline.put(
+                newPath,
+                meta(sha, item.optLong("size", 0L), item.optLong("mtime_ns", 0L)),
+            )
+            if (entry.syncDeletes) {
+                plan.localRenames += LocalRename(matchedOld, newPath, true)
+            } else {
+                plan.localRenames += LocalRename(matchedOld, newPath, false)
+                val baseOld = baseline.optJSONObject(matchedOld)
+                plan.newBaseline.put(
+                    matchedOld,
+                    meta(
+                        baseOld?.optString("sha256") ?: "",
+                        baseOld?.optLong("size", 0L) ?: 0L,
+                        baseOld?.optLong("mtime_ns", 0L) ?: 0L,
+                        "kept_local",
+                    ),
+                )
+            }
+        }
+    }
+
     private fun executePlan(
         client: ProtocolClient,
         entry: AndroidFolderEntry,
@@ -386,6 +551,9 @@ class AndroidFolderSyncManager(
         local: Map<String, LocalFile>,
         plan: Plan,
     ) {
+        for (rename in plan.localRenames) {
+            moveOrCopyLocal(root, rename)
+        }
         for (pull in plan.pulls) {
             pullFile(client, entry, root, pull)
         }
@@ -394,10 +562,43 @@ class AndroidFolderSyncManager(
             trashLocalFile(root, doc, path)
         }
         for (push in plan.pushes) {
+            if (push.skipUpload) continue
             client.putFolderBlob(entry.folderId, push.sha, push.size) {
                 resolver.openInputStream(push.doc.uri)
                     ?: throw IOException("无法读取本地文件：${push.path}")
             }
+        }
+    }
+
+    private fun findDocument(root: DocumentFile, rel: String): DocumentFile? {
+        var current = root
+        for (part in rel.split("/")) {
+            if (part.isEmpty()) continue
+            current = current.findFile(part) ?: return null
+        }
+        return current
+    }
+
+    private fun moveOrCopyLocal(root: DocumentFile, rename: LocalRename) {
+        val source = findDocument(root, rename.from) ?: return
+        val parts = rename.to.split("/")
+        var parent = root
+        for (index in 0 until parts.size - 1) {
+            val dirName = parts[index]
+            parent = parent.findFile(dirName) ?: parent.createDirectory(dirName)
+                ?: throw IOException("无法创建目录：$dirName")
+        }
+        val fileName = parts.last()
+        val targetDoc = parent.findFile(fileName)
+            ?: parent.createFile("application/octet-stream", fileName)
+            ?: throw IOException("无法创建改名目标文件：${rename.to}")
+        resolver.openInputStream(source.uri)?.use { input ->
+            resolver.openOutputStream(targetDoc.uri, "wt")?.use { output ->
+                input.copyTo(output)
+            }
+        } ?: throw IOException("无法读取改名源文件：${rename.from}")
+        if (rename.deleteSource && !source.delete()) {
+            throw IOException("无法删除改名源文件：${rename.from}")
         }
     }
 
