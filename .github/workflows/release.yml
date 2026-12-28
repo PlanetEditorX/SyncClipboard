@@ -61,6 +61,10 @@ jobs:
             throw "打包体积 $mb MB 超过 110MB 阈值，检查 prune_qt_payload 是否失效"
           }
 
+      - name: Check packaged QML payload
+        shell: pwsh
+        run: python -c "from release.build import verify_packaged_payload; print('packaged payload OK:', verify_packaged_payload())"
+
       - name: Package Windows dist folder
         shell: pwsh
         run: |
