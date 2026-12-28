@@ -45,6 +45,7 @@ class TestDownloadRecordsDialog(unittest.TestCase):
         # 测试里手动刷新，别让真实的 1 秒定时器掺和进来
         dialog._timer.stop()
         self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
         return dialog
 
     @staticmethod
@@ -165,6 +166,7 @@ class TestCancelFromStatusColumn(unittest.TestCase):
         self.dialog = DownloadRecordsDialog(None, port=8899, key="k")
         self.dialog._timer.stop()
         self.addCleanup(self.dialog.deleteLater)
+        self.addCleanup(self.dialog.close)
 
     @staticmethod
     def _payload(state="running"):

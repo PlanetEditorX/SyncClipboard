@@ -84,6 +84,7 @@ class TestClientsDialog(unittest.TestCase):
         dialog = ClientsDialog(None, host="127.0.0.1", port=8000, key="k")
         dialog._timer.stop()
         self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
         return dialog
 
     @staticmethod
@@ -217,6 +218,7 @@ class TestClientsDialog(unittest.TestCase):
         )
         dialog._timer.stop()
         self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
         dialog._render(payload)
 
         name_col = HEADERS.index("客户端")
@@ -235,6 +237,7 @@ class TestClientsDialog(unittest.TestCase):
         dialog = ClientsDialog(None, key="k", local_name="DESKTOP-A")
         dialog._timer.stop()
         self.addCleanup(dialog.deleteLater)
+        self.addCleanup(dialog.close)
         dialog._render(payload)
 
         text = dialog.table.item(0, HEADERS.index("客户端")).text()
