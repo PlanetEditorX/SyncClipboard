@@ -358,6 +358,237 @@ Item {
 
             Rectangle {
                 width: parent.width
+                height: folderCard.height + 32
+                radius: 18
+                color: theme.card
+                border.width: 1
+                border.color: theme.border
+                Column {
+                    id: folderCard
+                    x: 20
+                    y: 16
+                    width: parent.width - 40
+                    spacing: 10
+                    Item {
+                        width: parent.width
+                        height: 20
+                        Text {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "持续同步目录"
+                            color: theme.text
+                            font.pixelSize: 14
+                            font.weight: Font.Bold
+                            font.family: theme.fontFamily
+                        }
+                        Text {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "PC ↔ PC · 自动同步增改，同时修改生成冲突副本"
+                            color: theme.muted
+                            font.pixelSize: 11
+                            font.family: theme.fontFamily
+                        }
+                    }
+                    Text {
+                        visible: (page.backend ? page.backend.syncedFolders.length : 0) === 0
+                        width: parent.width
+                        text: "还没有持续同步目录。创建后把目录 ID 告诉另一台电脑，对方选择本地目录并输入 ID 即可双向同步；删除默认不传播。"
+                        color: theme.muted
+                        font.pixelSize: 11
+                        font.family: theme.fontFamily
+                        wrapMode: Text.WordWrap
+                    }
+                    Repeater {
+                        model: page.backend ? page.backend.syncedFolders : []
+                        Rectangle {
+                            width: folderCard.width
+                            height: 60
+                            radius: 12
+                            color: theme.cardAlt
+                            border.width: 1
+                            border.color: theme.border
+                            Column {
+                                x: 12
+                                width: parent.width - 300
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 3
+                                Row {
+                                    spacing: 8
+                                    Text {
+                                        text: modelData.name || modelData.folder_id
+                                        color: theme.text
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                        font.family: theme.fontFamily
+                                        elide: Text.ElideRight
+                                        width: Math.min(implicitWidth, 240)
+                                    }
+                                    Text {
+                                        text: {
+                                            var st = modelData.state || "idle"
+                                            if (st === "syncing") return "同步中…"
+                                            if (st === "error") return "出错：" + (modelData.lastError || "未知")
+                                            if (st === "paused") return "已暂停"
+                                            if (modelData.lastSyncAt) {
+                                                return "已同步 · " + modelData.lastSyncAt +
+                                                    (modelData.conflicts > 0 ? " · 冲突 " + modelData.conflicts : "")
+                                            }
+                                            return "等待同步"
+                                        }
+                                        color: (modelData.state === "error") ? theme.orange
+                                            : (modelData.state === "syncing" ? theme.accent : theme.muted)
+                                        font.pixelSize: 11
+                                        font.family: theme.fontFamily
+                                    }
+                                }
+                                Text {
+                                    width: parent.width
+                                    text: modelData.path + " · ID: " + modelData.folder_id
+                                    color: theme.muted
+                                    font.pixelSize: 10
+                                    font.family: theme.fontFamily
+                                    elide: Text.ElideMiddle
+                                }
+                            }
+                            Row {
+                                anchors.right: parent.right
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 6
+                                Rectangle {
+                                    width: 64; height: 28; radius: 8
+                                    color: theme.card
+                                    border.width: 1; border.color: theme.border
+                                    Text { anchors.centerIn: parent; text: "立即同步"; color: theme.text; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: if (page.backend) page.backend.sync_folder_now(modelData.folder_id)
+                                    }
+                                }
+                                Rectangle {
+                                    width: 64; height: 28; radius: 8
+                                    color: theme.card
+                                    border.width: 1; border.color: theme.border
+                                    Text { anchors.centerIn: parent; text: modelData.sync_deletes ? "删传播:开" : "删传播:关"; color: modelData.sync_deletes ? theme.orange : theme.muted; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: if (page.backend) page.backend.set_folder_sync_deletes(modelData.folder_id, !modelData.sync_deletes)
+                                    }
+                                }
+                                Rectangle {
+                                    width: 52; height: 28; radius: 8
+                                    color: theme.card
+                                    border.width: 1; border.color: theme.border
+                                    Text { anchors.centerIn: parent; text: modelData.enabled ? "暂停" : "启用"; color: theme.text; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: if (page.backend) page.backend.toggle_folder_sync(modelData.folder_id, !modelData.enabled)
+                                    }
+                                }
+                                Rectangle {
+                                    width: 52; height: 28; radius: 8
+                                    color: theme.card
+                                    border.width: 1; border.color: theme.border
+                                    Text { anchors.centerIn: parent; text: "移除"; color: theme.danger; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: if (page.backend) page.backend.remove_folder_sync(modelData.folder_id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 10
+                        Rectangle {
+                            width: 220; height: 36; radius: 10
+                            color: theme.cardAlt; border.width: 1; border.color: theme.border
+                            TextInput {
+                                id: newFolderName
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: theme.text
+                                selectionColor: theme.accent
+                                selectedTextColor: "#ffffff"
+                                font.pixelSize: 11
+                                font.family: theme.fontFamily
+                                clip: true
+                                selectByMouse: true
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: newFolderName.text.length === 0
+                                    text: "目录名称（可选）"
+                                    color: theme.faint
+                                    font.pixelSize: 11
+                                    font.family: theme.fontFamily
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: 132; height: 36; radius: 10
+                            color: theme.accent
+                            Text { anchors.centerIn: parent; text: "创建并选择目录"; color: "#ffffff"; font.pixelSize: 11; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (!backend) return
+                                    var path = backend.choose_folder_sync_directory()
+                                    if (path) backend.create_folder_sync(newFolderName.text, path)
+                                }
+                            }
+                        }
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 10
+                        Rectangle {
+                            width: 220; height: 36; radius: 10
+                            color: theme.cardAlt; border.width: 1; border.color: theme.border
+                            TextInput {
+                                id: joinFolderId
+                                anchors.fill: parent
+                                anchors.leftMargin: 10
+                                verticalAlignment: TextInput.AlignVCenter
+                                color: theme.text
+                                selectionColor: theme.accent
+                                selectedTextColor: "#ffffff"
+                                font.pixelSize: 11
+                                font.family: theme.fontFamily
+                                clip: true
+                                selectByMouse: true
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    visible: joinFolderId.text.length === 0
+                                    text: "对方的同步目录 ID（fs_…）"
+                                    color: theme.faint
+                                    font.pixelSize: 11
+                                    font.family: theme.fontFamily
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: 132; height: 36; radius: 10
+                            color: theme.cardAlt
+                            border.width: 1; border.color: theme.border
+                            Text { anchors.centerIn: parent; text: "加入并选择目录"; color: theme.text; font.pixelSize: 11; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (!backend) return
+                                    var path = backend.choose_folder_sync_directory()
+                                    if (path) backend.join_folder_sync(joinFolderId.text, path)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: parent.width
                 height: 64
                 radius: 18
                 color: theme.cardAlt
