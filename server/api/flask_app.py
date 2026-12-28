@@ -47,6 +47,7 @@ from server.core.text_tracker import TextTracker
 from server.core.file_sync import LatestFileManager
 from server.core.file_latest import FileLatestTracker
 from server.core import sync_history
+from common.pair_token import parse_pair_token
 from common.transfer_integrity import parse_content_range, write_resumable
 from common.utils import (BASE_DIR, get_default_server_host, isExpired,
                           fix_mojibake_filename, request_key_matches)
@@ -73,6 +74,8 @@ ONLINE_CHECK_TIMEOUT = 2    # 推送前的在线探测超时（原先 5 秒，�
 CLIENT_NOTIFY = {} # 客户端通知记录
 IOS_NOTIFY = {} # ios的通知文件
 CLIENT_TOUCH = {}  # (客户端名, seen|delivery) -> 最近一次写盘的时间戳
+PAIR_TOKEN_USED = {}  # nonce -> 过期时间戳，防止一次性配对令牌重放
+PAIR_TOKEN_LOCK = threading.Lock()
 SERVER_STARTED_AT = time.time()
 
 # 发送端文件服务端口兜底值。客户端偶尔会把 file_server 的端口传成 null
@@ -2197,6 +2200,25 @@ def diagnostics():
         "history_count": sync_history.count(),
         "checks": checks,
     }), 200
+
+
+@app.route('/pair/claim', methods=['POST'])
+def pair_claim():
+    """手机用二维码里的一次性令牌换取共享密钥；令牌两分钟过期且只能用一次。"""
+    data = request.get_json(silent=True) or {}
+    token = str(data.get("token") or "").strip()
+    info = parse_pair_token(KEY, token)
+    if not info:
+        return jsonify({"status": "error", "message": "配对令牌无效或已过期"}), 403
+    now = time.time()
+    with PAIR_TOKEN_LOCK:
+        expired = [nonce for nonce, expiry in PAIR_TOKEN_USED.items() if expiry < now]
+        for nonce in expired:
+            PAIR_TOKEN_USED.pop(nonce, None)
+        if info["nonce"] in PAIR_TOKEN_USED:
+            return jsonify({"status": "error", "message": "配对令牌已使用"}), 403
+        PAIR_TOKEN_USED[info["nonce"]] = info["exp"]
+    return jsonify({"status": "ok", "key": KEY}), 200
 
 
 @app.route('/status', methods=['GET'])

@@ -45,7 +45,7 @@ Item {
         Text {
             x: 26; y: 52
             width: parent.width - 52
-            text: "用手机相机扫码打开 syncclipboard://pair 链接，Android 客户端会自动填入服务器地址与共享密钥。"
+            text: "用手机相机扫码打开 syncclipboard://pair 链接，Android 客户端会自动领取一次性配对令牌并填入服务器地址与共享密钥（令牌 2 分钟内有效）。"
             color: theme.muted
             font.pixelSize: 12
             font.family: theme.fontFamily

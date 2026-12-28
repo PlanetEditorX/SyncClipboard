@@ -531,6 +531,11 @@ class Backend(QObject):
         except Exception:  # noqa: BLE001
             self._qr_source = ""
 
+    @Slot()
+    def refresh_pairing(self):
+        self._prepare_pairing()
+        self.changed.emit()
+
     def _apply_demo(self):
         self._online = True
         self._server_alive = True
