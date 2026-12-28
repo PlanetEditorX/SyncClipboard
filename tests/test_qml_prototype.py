@@ -397,7 +397,12 @@ class TestQmlPrototype(unittest.TestCase):
                 self.app.processEvents()
                 time.sleep(0.02)
             self.app.processEvents()
-            self.assertEqual(len(backend.historyResults), 3)
+            self.assertEqual(
+                len(backend.historyResults),
+                3,
+                f"loading={backend.historyResultsLoading} error={backend.historyError!r} "
+                f"calls={[call[0] for call in getter.call_args_list]}",
+            )
             self.assertEqual(backend.historyResultsTotal, 120)
             self.assertEqual(backend.historyResults[2]["preview"], "第二页 C")
             kwargs = getter.call_args_list[1][1]
