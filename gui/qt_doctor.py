@@ -1,22 +1,11 @@
-"""连接诊断窗口（借鉴 NectarLink 的 Connection Doctor）。
+"""连接诊断逻辑（借鉴 NectarLink 的 Connection Doctor）。
 
 把「为什么不同步」拆成一条条可验证的检查：连接配置、服务端可达、密钥、
 设备登记与在线、本机文件服务、局域网地址。纯检查逻辑放在
-`run_diagnostics()` 里，窗口只负责展示，方便单测只打桩 HTTP。
+`run_diagnostics()` 里，由 QML 诊断弹层调用，方便单测只打桩 HTTP。
 """
 
 import requests
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (
-    QDialog,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-)
 
 REQUEST_TIMEOUT = (2, 4)
 HEADERS = ("检查项", "状态", "详情")
@@ -200,101 +189,3 @@ def run_diagnostics(config, services=None, timeout=REQUEST_TIMEOUT):
         )
     return results
 
-
-class DoctorDialog(QDialog):
-    """非模态诊断窗口：点「开始诊断」后台跑检查，不卡界面。"""
-
-    resultsReady = Signal(list)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("连接诊断")
-        self.resize(760, 520)
-        self.setModal(False)
-        self._config_provider = lambda: None
-        self._services_provider = lambda: None
-        self._running = False
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(18, 16, 18, 16)
-        root.setSpacing(12)
-
-        head = QHBoxLayout()
-        title = QLabel("连接诊断")
-        title.setObjectName("SectionTitle")
-        self.summary = QLabel("点「开始诊断」检查两端连接")
-        self.summary.setObjectName("Hint")
-        self.run_button = QPushButton("开始诊断")
-        self.run_button.setObjectName("Primary")
-        self.run_button.setMinimumHeight(34)
-        self.run_button.clicked.connect(self.start_diagnostics)
-        head.addWidget(title)
-        head.addStretch(1)
-        head.addWidget(self.summary)
-        head.addWidget(self.run_button)
-        root.addLayout(head)
-
-        self.table = QTableWidget(0, len(HEADERS))
-        self.table.setHorizontalHeaderLabels(list(HEADERS))
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.verticalHeader().setVisible(False)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.Stretch)
-        root.addWidget(self.table, 1)
-
-        hint = QLabel(
-            "检查覆盖：服务端可达性、共享密钥、设备登记与在线状态、本机文件服务端口、"
-            "服务端数据目录与下载目录。不同步时先跑一遍，红色项通常就是根因。"
-        )
-        hint.setObjectName("Hint")
-        hint.setWordWrap(True)
-        root.addWidget(hint)
-
-        self.resultsReady.connect(self._render)
-
-    def bind(self, config_provider, services_provider=None):
-        self._config_provider = config_provider
-        self._services_provider = services_provider or (lambda: None)
-
-    def start_diagnostics(self):
-        if self._running:
-            return
-        self._running = True
-        self.run_button.setEnabled(False)
-        self.summary.setText("正在诊断…")
-        import threading
-
-        def worker():
-            try:
-                config = self._config_provider()
-                services = self._services_provider()
-                results = run_diagnostics(config, services)
-            except Exception as exc:  # noqa: BLE001
-                results = [_check("诊断异常", False, str(exc))]
-            self.resultsReady.emit(results)
-
-        threading.Thread(target=worker, name="connection-doctor", daemon=True).start()
-
-    def _render(self, results):
-        self._running = False
-        self.run_button.setEnabled(True)
-        self.table.setRowCount(len(results))
-        failed = 0
-        for row, item in enumerate(results):
-            ok = bool(item.get("ok"))
-            if not ok:
-                failed += 1
-            values = (item.get("title") or "", "正常" if ok else "异常", item.get("detail") or "")
-            for column, value in enumerate(values):
-                cell = QTableWidgetItem(value)
-                if column == 1:
-                    cell.setForeground(Qt.darkGreen if ok else Qt.red)
-                self.table.setItem(row, column, cell)
-        self.table.resizeColumnToContents(0)
-        self.table.resizeColumnToContents(1)
-        self.summary.setText(
-            "全部检查通过" if failed == 0 else f"{failed} 项异常，详见下表"
-        )

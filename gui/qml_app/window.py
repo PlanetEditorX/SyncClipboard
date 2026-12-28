@@ -190,7 +190,7 @@ def fit_window_to_screen(window, max_width=1280, max_height=860, persist=False):
 
 
 class QmlMainWindow:
-    """托盘需要的窗口适配器：方法名与旧 MainWindow 保持一致。"""
+    """托盘需要的 QML 主窗口适配器。"""
 
     def __init__(self, manager=None):
         self.manager = manager

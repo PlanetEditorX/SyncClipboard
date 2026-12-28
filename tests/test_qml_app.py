@@ -855,6 +855,21 @@ class TestQmlApp(unittest.TestCase):
             self.assertTrue(adapter.isHidden())
             adapter.qml_window.close()
 
+    def test_open_repository_uses_project_page(self):
+        from common.updater import PROJECT_PAGE
+        from gui.qml_app.backend import Backend
+
+        backend = Backend(demo=True)
+        toasts = []
+        backend.toast.connect(toasts.append)
+        with patch("gui.qml_app.backend.open_url", return_value=(True, "")) as opener:
+            backend.open_repository()
+        opener.assert_called_once_with(PROJECT_PAGE)
+
+        with patch("gui.qml_app.backend.open_url", return_value=(False, "打不开")):
+            backend.open_repository()
+        self.assertIn("无法打开浏览器", toasts[-1])
+
     def test_copy_text_updates_clipboard(self):
         from PySide6.QtGui import QGuiApplication
         from gui.qml_app.backend import Backend

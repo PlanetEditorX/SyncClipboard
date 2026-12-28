@@ -10,11 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from common.updater import UpdateResult
 from gui.config_manager import ConfigManager
 from gui.main_window import validate_client_settings
-from gui.qt_main_window import MainWindow
-from gui.qt_theme import LIGHT
 from gui.service_manager import ServiceManager
 
 
@@ -45,122 +42,6 @@ class TestClientSettingsValidation(unittest.TestCase):
 
 
 class TestModernUiCompatibility(unittest.TestCase):
-    def test_failed_settings_save_rolls_back_runtime_values(self):
-        config = SimpleNamespace(
-            server_host="old-host",
-            server_port=8000,
-            local_name="Old-PC",
-            file_server_port=8899,
-            key="old-key",
-            save_path="D:/Old",
-            update_client_config=MagicMock(return_value=False),
-        )
-        window = MainWindow.__new__(MainWindow)
-        window._palette = dict(LIGHT)
-        window.config = config
-        window.manager = MagicMock()
-        window.settings_message = MagicMock()
-        window.server_host_edit = MagicMock(text=MagicMock(return_value="new-host"))
-        window.server_port_edit = MagicMock(text=MagicMock(return_value="9000"))
-        window.local_name_edit = MagicMock(text=MagicMock(return_value="New-PC"))
-        window.file_port_edit = MagicMock(text=MagicMock(return_value="9999"))
-        window.key_edit = MagicMock(text=MagicMock(return_value="new-key"))
-        window.save_path_edit = MagicMock(text=MagicMock(return_value="D:/New"))
-
-        window.save_settings()
-
-        self.assertEqual(config.server_host, "old-host")
-        self.assertEqual(config.server_port, 8000)
-        self.assertEqual(config.local_name, "Old-PC")
-        self.assertEqual(config.key, "old-key")
-
-    def test_new_version_enables_update_button(self):
-        window = MainWindow.__new__(MainWindow)
-        window._palette = dict(LIGHT)
-        window._update_state = "idle"
-        window._update_result = None
-        window.update_button = MagicMock()
-        window.update_message = MagicMock()
-
-        with patch("gui.qt_main_window.is_self_update_available", return_value=True):
-            window._render_update_result(
-                UpdateResult(
-                    "1.7.0",
-                    latest_version="1.8.0",
-                    has_update=True,
-                    download_url="https://example.com/app.zip",
-                )
-            )
-
-        self.assertEqual(window._update_state, "available")
-        self.assertIn("1.8.0", window.update_message.setText.call_args.args[0])
-        self.assertIn("1.8.0", window.update_button.setText.call_args.args[0])
-        self.assertTrue(window.update_button.setEnabled.call_args.args[0])
-
-    def test_new_version_without_windows_asset_stays_idle(self):
-        window = MainWindow.__new__(MainWindow)
-        window._palette = dict(LIGHT)
-        window._update_state = "idle"
-        window._update_result = None
-        window.update_button = MagicMock()
-        window.update_message = MagicMock()
-
-        with patch("gui.qt_main_window.is_self_update_available", return_value=True):
-            window._render_update_result(
-                UpdateResult("1.7.0", latest_version="1.8.0", has_update=True)
-            )
-
-        self.assertEqual(window._update_state, "idle")
-        self.assertIn("未找到 Windows 安装包", window.update_message.setText.call_args.args[0])
-
-    def test_new_version_in_source_mode_does_not_offer_update(self):
-        window = MainWindow.__new__(MainWindow)
-        window._palette = dict(LIGHT)
-        window._update_state = "idle"
-        window._update_result = None
-        window.update_button = MagicMock()
-        window.update_message = MagicMock()
-
-        with patch("gui.qt_main_window.is_self_update_available", return_value=False):
-            window._render_update_result(
-                UpdateResult(
-                    "1.7.0",
-                    latest_version="1.8.0",
-                    has_update=True,
-                    download_url="https://example.com/app.zip",
-                )
-            )
-
-        self.assertEqual(window._update_state, "idle")
-        self.assertIn("源码运行", window.update_message.setText.call_args.args[0])
-
-    def test_up_to_date_message_is_shown(self):
-        window = MainWindow.__new__(MainWindow)
-        window._palette = dict(LIGHT)
-        window._update_state = "idle"
-        window._update_result = None
-        window.update_button = MagicMock()
-        window.update_message = MagicMock()
-
-        window._render_update_result(UpdateResult("1.7.0", latest_version="1.7.0"))
-
-        self.assertEqual(window._update_state, "idle")
-        self.assertIn("已是最新版本", window.update_message.setText.call_args.args[0])
-
-    def test_check_error_resets_button(self):
-        window = MainWindow.__new__(MainWindow)
-        window._palette = dict(LIGHT)
-        window._update_state = "checking"
-        window._update_result = None
-        window.update_button = MagicMock()
-        window.update_message = MagicMock()
-
-        window._render_update_result(UpdateResult("1.7.0", error="检查更新失败，请检查网络后重试"))
-
-        self.assertEqual(window._update_state, "idle")
-        self.assertIn("检查更新失败", window.update_message.setText.call_args.args[0])
-        self.assertEqual(window.update_button.setText.call_args.args[0], "检查更新")
-
     def test_importing_tray_manager_does_not_create_a_root_window(self):
         module = importlib.import_module("gui.tray_manager")
         self.assertFalse(hasattr(module, "root"))

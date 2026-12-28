@@ -1,6 +1,6 @@
 """客户端配置文件读写。
 
-这里只保留纯 IO 逻辑：客户端设置界面已经由 ``gui.qt_main_window`` 提供，
+这里只保留纯 IO 逻辑：客户端设置界面已经由 ``gui.qml_app`` 提供，
 原来的 tkinter / CustomTkinter 弹窗（open_client_settings）没有任何调用方，
 随界面迁移一并移除。
 """
