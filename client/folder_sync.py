@@ -132,12 +132,132 @@ def plan_sync(local, baseline, remote_entries, remote_full, sync_deletes,
     deletes_local = []
     deletes_remote = []
     conflicts = []
+    renames = []
+    local_renames = []
     new_base = {}
+    handled = set()
+
+    # 重命名识别（按哈希）：本地旧路径消失、新路径出现且内容相同，远端旧路径未变。
+    local_new_by_sha = {}
+    for path in sorted(local):
+        if path in baseline or path in ignored or path in remote_ops:
+            continue
+        local_new_by_sha.setdefault(local[path]["sha256"], []).append(path)
+    for old_path in sorted(baseline):
+        if old_path in handled or old_path in local or old_path in ignored:
+            continue
+        if old_path in remote_ops:
+            continue
+        base_entry = baseline[old_path]
+        if base_entry.get("state", "synced") != "synced":
+            continue
+        sha = _sha(base_entry)
+        candidates = [
+            q for q in local_new_by_sha.get(sha, [])
+            if q not in handled
+        ]
+        if not candidates:
+            continue
+        new_path = candidates[0]
+        lf = local[new_path]
+        handled.add(old_path)
+        handled.add(new_path)
+        if sync_deletes:
+            renames.append({
+                "path": old_path,
+                "new_path": new_path,
+                "sha256": lf["sha256"],
+                "size": lf["size"],
+                "mtime_ns": lf["mtime_ns"],
+            })
+            new_base[new_path] = _meta(lf["sha256"], lf["size"], lf["mtime_ns"])
+        else:
+            # 删除不传播：保留远端旧路径，仅新增新路径（复用服务端已有 blob）
+            pushes.append({
+                "path": new_path,
+                "local_path": new_path,
+                "sha256": lf["sha256"],
+                "size": lf["size"],
+                "mtime_ns": lf["mtime_ns"],
+                "skip_upload": True,
+            })
+            new_base[new_path] = _meta(lf["sha256"], lf["size"], lf["mtime_ns"])
+            new_base[old_path] = {
+                "sha256": base_entry["sha256"],
+                "size": int(base_entry["size"]),
+                "mtime_ns": int(base_entry["mtime_ns"]),
+                "state": "local_absent",
+            }
+
+    # 远端重命名识别：远端旧路径 tombstone + 新路径同哈希，本地旧路径未改且新路径缺失。
+    remote_deleted_by_sha = {}
+    for path in sorted(remote_ops):
+        if remote_ops[path] is not None or path in ignored:
+            continue
+        base_entry = baseline.get(path)
+        if not base_entry or base_entry.get("state", "synced") != "synced":
+            continue
+        sha = _sha(base_entry)
+        if sha:
+            remote_deleted_by_sha.setdefault(sha, []).append(path)
+    for new_path in sorted(remote_ops):
+        rp = remote_ops[new_path]
+        if not isinstance(rp, dict) or new_path in ignored or new_path in baseline:
+            continue
+        if new_path in local or not rp.get("sha256"):
+            continue
+        old_path = None
+        for candidate_old in remote_deleted_by_sha.get(rp["sha256"], []):
+            if candidate_old in handled:
+                continue
+            lf_old = local.get(candidate_old)
+            base_old = baseline.get(candidate_old)
+            if (
+                lf_old is not None and base_old is not None
+                and lf_old["sha256"] == _sha(base_old)
+            ):
+                old_path = candidate_old
+                break
+        if old_path is None:
+            continue
+        handled.add(old_path)
+        handled.add(new_path)
+        rp_meta = _meta(
+            rp["sha256"], rp["size"], rp.get("mtime_ns", 0)
+        )
+        if sync_deletes:
+            local_renames.append({
+                "from": old_path,
+                "to": new_path,
+                "delete_source": True,
+                "sha256": rp["sha256"],
+                "size": rp["size"],
+                "mtime_ns": rp.get("mtime_ns", 0),
+            })
+            new_base[new_path] = rp_meta
+        else:
+            # 删除不传播：复制一份到新路径，旧路径保留为 kept_local
+            local_renames.append({
+                "from": old_path,
+                "to": new_path,
+                "delete_source": False,
+                "sha256": rp["sha256"],
+                "size": rp["size"],
+                "mtime_ns": rp.get("mtime_ns", 0),
+            })
+            base_old = baseline[old_path]
+            new_base[new_path] = rp_meta
+            new_base[old_path] = _meta(
+                base_old["sha256"], base_old["size"], base_old["mtime_ns"],
+                state="kept_local",
+            )
 
     taken = set(local) | set(baseline) | set(remote_ops)
     all_paths = sorted(set(local) | set(baseline) | set(remote_ops))
 
     for path in all_paths:
+        if path in handled:
+            continue
         if path in ignored:
             if path in baseline:
                 new_base[path] = dict(baseline[path])
@@ -343,6 +463,8 @@ def plan_sync(local, baseline, remote_entries, remote_full, sync_deletes,
         "deletes_local": deletes_local,
         "deletes_remote": deletes_remote,
         "conflicts": conflicts,
+        "renames": renames,
+        "local_renames": local_renames,
         "new_baseline": new_base,
     }
 
@@ -597,6 +719,7 @@ class FolderSyncEngine:
                 if self.direction == "download":
                     plan["pushes"] = []
                     plan["deletes_remote"] = []
+                    plan["renames"] = []
                     new_baseline = {}
                     for entry in remote_entries:
                         path = entry["path"]
@@ -622,6 +745,13 @@ class FolderSyncEngine:
             ] + [
                 {"op": "delete", "path": path}
                 for path in plan["deletes_remote"]
+            ] + [
+                {
+                    "op": "rename",
+                    "path": item["path"],
+                    "new_path": item["new_path"],
+                }
+                for item in plan.get("renames", [])
             ]
             if changes:
                 result = self.commit(manifest_rev, changes)
@@ -637,8 +767,8 @@ class FolderSyncEngine:
             return {
                 "folder_id": self.folder_id,
                 "revision": new_revision,
-                "pushed": len(plan["pushes"]),
-                "pulled": len(plan["pulls"]),
+                "pushed": len(plan["pushes"]) + len(plan.get("renames", [])),
+                "pulled": len(plan["pulls"]) + len(plan.get("local_renames", [])),
                 "deleted_local": len(plan["deletes_local"]),
                 "deleted_remote": len(plan["deletes_remote"]),
                 "conflicts": len(plan["conflicts"]),
@@ -692,6 +822,17 @@ class FolderSyncEngine:
             dst = join_local_path(self.root_path, conflict["copy_path"])
             copy_file_atomic(src, dst)
             logger.warning("检测到冲突，已生成副本: %s", conflict["copy_path"])
+        for item in plan.get("local_renames", []):
+            src = join_local_path(self.root_path, item["from"])
+            dst = join_local_path(self.root_path, item["to"])
+            if not os.path.exists(src):
+                continue
+            if item.get("delete_source"):
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                os.replace(src, dst)
+            else:
+                copy_file_atomic(src, dst)
+            logger.info("识别到重命名: %s -> %s", item["from"], item["to"])
         for pull in plan["pulls"]:
             self.download_blob(pull["sha256"], pull["path"], pull["mtime_ns"])
         for path in plan["deletes_local"]:
@@ -701,6 +842,8 @@ class FolderSyncEngine:
             except FileNotFoundError:
                 pass
         for push in plan["pushes"]:
+            if push.get("skip_upload"):
+                continue
             src = join_local_path(self.root_path, push.get("local_path") or push["path"])
             self.upload_blob(push["sha256"], src)
 

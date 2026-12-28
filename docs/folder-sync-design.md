@@ -24,7 +24,8 @@
 - 不接入 Android / iOS；
 - 不做符号链接、权限位、ACL 同步，只同步普通文件内容与由文件路径隐含的子目录结构
   （空目录 MVP 不同步）；
-- 不做重命名的显式识别（MVP 按「删除旧路径 + 新增新路径」处理）。
+- 重命名按内容哈希识别（本地改名提交 `rename` 复用服务端 blob；远端改名在本地直接改名/复制，避免重复传输）；
+  哈希相同但无法唯一匹配时仍按「删除旧路径 + 新增新路径」处理。
 
 ## 2. 架构总览
 
@@ -136,9 +137,12 @@ PC-A 客户端进程                          中心服务端(Flask)            
 - 校验 `folder_id` 存在、`base_revision` 为整数；
 - `base_revision != 当前 revision` → `409 {status:"conflict", revision, name, entries(增量自 base_revision)}`；
   客户端用该增量重放规划，重新生成变更后重试（见 §4.4）。
-- `changes` 每项 `{op: "put"|"delete", path, sha256?, size?, mtime_ns?}`：
+- `changes` 每项 `{op: "put"|"delete"|"rename", path, new_path?, sha256?, size?, mtime_ns?}`：
   - `put`：校验路径合法、sha256 格式、`size == blob 实际大小`、blob 存在；写入/更新 entry；
   - `delete`：写入 tombstone；若路径本来不存在则忽略（幂等）；
+  - `rename`：`path` 为原路径、`new_path` 为新路径（均需合法且不同）；原 entry 必须存在且未删除，
+    新 entry 复用同一 sha256/size/mtime_ns，原路径写 tombstone（同一 revision）；
+    对其它客户端表现为旧路径删除 + 新路径新增；
   - 未知 `op` 或非法条目整批拒绝（400），不做部分提交（事务性）。
 - 成功返回 `{status:"ok", revision: new_rev, applied: n}`。
 - 提交后可选清理无引用旧 blob（MVP：commit 时按引用集合清理，出错只记日志不失败）。
@@ -329,5 +333,5 @@ PC-A 客户端进程                          中心服务端(Flask)            
 
 1. **MVP（本次）**：协议常量/工具、服务端存储与 API、客户端引擎与服务、ConfigManager 字段、
    QML 卡与管理槽、单元/集成测试、README 更新。
-2. **后续**：服务端 `notify_clients` 唤醒降低延迟；Android SAF 目录参与；重命名识别（按哈希）；
-   回收站式删除；同步历史/审计记录；多目录配额与 blob 容量管理；仅上传/仅下载模式。
+2. **后续**：回收站式删除；同步历史/审计记录；多目录配额与 blob 容量管理。
+   （已落地：服务端 `notify_clients`/FileServer 唤醒、Android SAF 目录参与、重命名识别（按哈希）、仅上传/仅下载模式。）

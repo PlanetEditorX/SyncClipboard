@@ -285,9 +285,16 @@ class FolderSyncStore:
                 return self._conflict_payload(folder, base_revision)
             if not prepared:
                 return {"status": "ok", "revision": revision, "applied": 0}
+            entries = folder.setdefault("entries", {})
+            for item in prepared:
+                if item["op"] != "rename":
+                    continue
+                old = entries.get(item["path"])
+                if not old or old.get("deleted"):
+                    raise InvalidChange(f"重命名的原路径不存在: {item['path']}")
             new_revision = revision + 1
             now = _now_iso()
-            entries = folder.setdefault("entries", {})
+            actor = str(device or "").strip()[:80]
             for item in prepared:
                 path = item["path"]
                 if item["op"] == "put":
@@ -295,17 +302,37 @@ class FolderSyncStore:
                         "sha256": item["sha256"],
                         "size": item["size"],
                         "mtime_ns": item["mtime_ns"],
-                        "device": str(device or "").strip()[:80],
+                        "device": actor,
                         "updated_at": now,
                         "rev": new_revision,
                         "deleted": False,
+                    }
+                elif item["op"] == "rename":
+                    old = entries[path]
+                    entries[item["new_path"]] = {
+                        "sha256": old.get("sha256", ""),
+                        "size": int(old.get("size", 0)),
+                        "mtime_ns": int(old.get("mtime_ns", 0)),
+                        "device": actor,
+                        "updated_at": now,
+                        "rev": new_revision,
+                        "deleted": False,
+                    }
+                    entries[path] = {
+                        "sha256": "",
+                        "size": 0,
+                        "mtime_ns": 0,
+                        "device": actor,
+                        "updated_at": now,
+                        "rev": new_revision,
+                        "deleted": True,
                     }
                 else:
                     entries[path] = {
                         "sha256": "",
                         "size": 0,
                         "mtime_ns": 0,
-                        "device": str(device or "").strip()[:80],
+                        "device": actor,
                         "updated_at": now,
                         "rev": new_revision,
                         "deleted": True,
@@ -349,12 +376,29 @@ class FolderSyncStore:
             if not isinstance(raw, dict):
                 raise InvalidChange("变更项必须是对象")
             op = raw.get("op")
-            if op not in ("put", "delete"):
+            if op not in ("put", "delete", "rename"):
                 raise InvalidChange("不支持的 op")
             try:
                 path = normalize_rel_path(raw.get("path"))
             except FolderPathError as exc:
                 raise InvalidChange(f"路径不合法: {exc}") from exc
+            if op == "rename":
+                try:
+                    new_path = normalize_rel_path(raw.get("new_path"))
+                except FolderPathError as exc:
+                    raise InvalidChange(f"新路径不合法: {exc}") from exc
+                if new_path == path:
+                    raise InvalidChange("重命名前后路径相同")
+                if path in seen or new_path in seen:
+                    raise InvalidChange(f"重复路径: {new_path}")
+                seen.add(path)
+                seen.add(new_path)
+                prepared.append({
+                    "op": "rename",
+                    "path": path,
+                    "new_path": new_path,
+                })
+                continue
             if path in seen:
                 raise InvalidChange(f"重复路径: {path}")
             seen.add(path)

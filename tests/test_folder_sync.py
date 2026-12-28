@@ -193,6 +193,33 @@ class FolderSyncStoreTest(unittest.TestCase):
         self.assertEqual(conflict["entries"][0]["path"], "a.txt")
         self.assertFalse(conflict["full"])
 
+    def test_rename_commit_moves_entry_and_keeps_blob(self):
+        folder_id = self.store.create_folder("项目", "A")["folder_id"]
+        sha, _ = self._save_blob(folder_id, b"payload")
+        self.store.commit(folder_id, "A", 0, [{
+            "op": "put", "path": "a.txt", "sha256": sha, "size": 7, "mtime_ns": 1,
+        }])
+        result = self.store.commit(folder_id, "B", 1, [{
+            "op": "rename", "path": "a.txt", "new_path": "dir/b.txt",
+        }])
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["revision"], 2)
+        delta = self.store.manifest(folder_id, since=1)
+        by_path = {e["path"]: e for e in delta["entries"]}
+        self.assertTrue(by_path["a.txt"]["deleted"])
+        self.assertFalse(by_path["dir/b.txt"]["deleted"])
+        self.assertEqual(by_path["dir/b.txt"]["sha256"], sha)
+        self.assertIsNotNone(self.store.blob_path(folder_id, sha))
+
+        with self.assertRaises(InvalidChange):
+            self.store.commit(folder_id, "B", 2, [{
+                "op": "rename", "path": "a.txt", "new_path": "c.txt",
+            }])
+        with self.assertRaises(InvalidChange):
+            self.store.commit(folder_id, "B", 2, [{
+                "op": "rename", "path": "dir/b.txt", "new_path": "dir/b.txt",
+            }])
+
     def test_blob_validation_and_dedup(self):
         folder_id = self.store.create_folder("项目", "A")["folder_id"]
         sha, existed = self._save_blob(folder_id, b"data")
@@ -342,6 +369,62 @@ class PlanSyncTest(unittest.TestCase):
         remote = [_remote_entry("a.txt", b"A")]
         plan = plan_sync(local, baseline, remote, True, True, "PC")
         self.assertEqual(plan["deletes_local"], ["b.txt"])
+
+    def test_local_rename_detected_and_committed_as_rename(self):
+        baseline = {"a.txt": _base_item(b"same")}
+        local = {"dir/b.txt": _local_item(b"same")}
+        plan = plan_sync(local, baseline, [], False, True, "PC")
+        self.assertEqual(
+            [(r["path"], r["new_path"]) for r in plan["renames"]],
+            [("a.txt", "dir/b.txt")],
+        )
+        self.assertEqual(plan["pushes"], [])
+        self.assertEqual(plan["deletes_remote"], [])
+        self.assertNotIn("a.txt", plan["new_baseline"])
+        self.assertIn("dir/b.txt", plan["new_baseline"])
+
+    def test_local_rename_without_delete_propagation_reuses_blob(self):
+        baseline = {"a.txt": _base_item(b"same")}
+        local = {"b.txt": _local_item(b"same")}
+        plan = plan_sync(local, baseline, [], False, False, "PC")
+        self.assertEqual(plan["renames"], [])
+        self.assertEqual([p["path"] for p in plan["pushes"]], ["b.txt"])
+        self.assertTrue(plan["pushes"][0]["skip_upload"])
+        self.assertEqual(plan["deletes_remote"], [])
+        self.assertEqual(plan["new_baseline"]["a.txt"]["state"], "local_absent")
+
+    def test_remote_rename_applied_locally_without_download(self):
+        baseline = {"a.txt": _base_item(b"same")}
+        local = {"a.txt": _local_item(b"same")}
+        remote = [
+            _remote_entry("a.txt", b"", rev=2, deleted=True),
+            _remote_entry("b.txt", b"same", rev=2),
+        ]
+        plan = plan_sync(local, baseline, remote, False, True, "PC-A")
+        self.assertEqual(
+            [(r["from"], r["to"], r["delete_source"]) for r in plan["local_renames"]],
+            [("a.txt", "b.txt", True)],
+        )
+        self.assertEqual(plan["pulls"], [])
+        self.assertEqual(plan["deletes_local"], [])
+        self.assertNotIn("a.txt", plan["new_baseline"])
+        self.assertEqual(plan["new_baseline"]["b.txt"]["sha256"], _sha(b"same"))
+
+    def test_remote_rename_without_delete_propagation_copies(self):
+        baseline = {"a.txt": _base_item(b"same")}
+        local = {"a.txt": _local_item(b"same")}
+        remote = [
+            _remote_entry("a.txt", b"", rev=2, deleted=True),
+            _remote_entry("b.txt", b"same", rev=2),
+        ]
+        plan = plan_sync(local, baseline, remote, False, False, "PC-A")
+        self.assertEqual(
+            [(r["from"], r["to"], r["delete_source"]) for r in plan["local_renames"]],
+            [("a.txt", "b.txt", False)],
+        )
+        self.assertEqual(plan["pulls"], [])
+        self.assertEqual(plan["new_baseline"]["a.txt"]["state"], "kept_local")
+        self.assertEqual(plan["new_baseline"]["b.txt"]["sha256"], _sha(b"same"))
 
     def test_ignored_local_file_keeps_baseline(self):
         baseline = {"big.bin": _base_item(b"A")}
@@ -529,6 +612,53 @@ class FolderSyncIntegrationTest(unittest.TestCase):
         self.assertEqual((self.dir_a / "a.txt").stat().st_mtime_ns,
                          engine_a.load_state()["files"]["a.txt"]["mtime_ns"])
 
+
+    def test_rename_propagates_without_blob_transfer(self):
+        engine_a = self._engine(
+            "PC-A", self.dir_a, self.root / "client_a", sync_deletes=True
+        )
+        engine_b = self._engine(
+            "PC-B", self.dir_b, self.root / "client_b", sync_deletes=True
+        )
+        self._write(self.dir_a, "docs/old.txt", b"rename payload")
+        engine_a.sync_once()
+        engine_b.sync_once()
+        self.assertEqual((self.dir_b / "docs" / "old.txt").read_bytes(), b"rename payload")
+
+        (self.dir_a / "docs" / "old.txt").rename(self.dir_a / "docs" / "new.txt")
+        with patch.object(
+            engine_a, "upload_blob", side_effect=AssertionError("不应上传 blob")
+        ):
+            stats_a = engine_a.sync_once()
+        self.assertEqual(stats_a["pushed"], 1)
+        manifest = requests.get(
+            f"{self.center.url}/folder_sync/manifest/{self.folder_id}",
+            headers={"key": KEY}, timeout=5,
+        ).json()
+        paths = [e["path"] for e in manifest["entries"]]
+        self.assertEqual(paths, ["docs/new.txt"])
+
+        with patch.object(
+            engine_b, "download_blob", side_effect=AssertionError("不应下载 blob")
+        ):
+            stats_b = engine_b.sync_once()
+        self.assertEqual(stats_b["pulled"], 1)
+        self.assertFalse((self.dir_b / "docs" / "old.txt").exists())
+        self.assertEqual(
+            (self.dir_b / "docs" / "new.txt").read_bytes(), b"rename payload"
+        )
+
+    def test_rename_without_delete_propagation_copies_on_other_device(self):
+        engine_a = self._engine("PC-A", self.dir_a, self.root / "client_a")
+        engine_b = self._engine("PC-B", self.dir_b, self.root / "client_b")
+        self._write(self.dir_a, "old.txt", b"keep both")
+        engine_a.sync_once()
+        engine_b.sync_once()
+        (self.dir_a / "old.txt").rename(self.dir_a / "new.txt")
+        engine_a.sync_once()
+        engine_b.sync_once()
+        self.assertEqual((self.dir_b / "old.txt").read_bytes(), b"keep both")
+        self.assertEqual((self.dir_b / "new.txt").read_bytes(), b"keep both")
 
     def test_upload_only_ignores_remote_changes(self):
         entry = {
