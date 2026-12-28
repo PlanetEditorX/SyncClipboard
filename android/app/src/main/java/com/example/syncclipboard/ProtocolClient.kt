@@ -458,4 +458,40 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
             if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L
         } ?: -1L
 
+    companion object {
+        fun claimPairToken(serverUrl: String, token: String): String {
+            val url = serverUrl.trim().trimEnd('/') + "/pair/claim"
+            val connection = URL(url).openConnection() as HttpURLConnection
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 15_000
+            connection.instanceFollowRedirects = true
+            connection.doOutput = true
+            connection.setRequestProperty(
+                "User-Agent",
+                "SyncClipboardAndroid/${BuildConfig.VERSION_NAME} (Android)",
+            )
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val body = JSONObject().put("token", token).toString()
+            return try {
+                connection.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+                val code = connection.responseCode
+                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                val out = ByteArrayOutputStream()
+                stream?.use { it.copyTo(out) }
+                val text = out.toString(StandardCharsets.UTF_8.name())
+                if (code !in 200..299) throw IOException("HTTP $code: ${text.take(200)}")
+                val json = JSONObject(text)
+                if (json.optString("status") != "ok") {
+                    throw IOException(json.optString("message", "配对失败"))
+                }
+                json.optString("key").also {
+                    if (it.isBlank()) throw IOException("服务端未返回密钥")
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
+
 }

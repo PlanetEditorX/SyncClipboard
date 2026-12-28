@@ -12,6 +12,8 @@ from urllib.parse import quote, urlencode
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
+
+from common.pair_token import create_pair_token
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -50,22 +52,25 @@ def resolve_pair_host(configured_host):
     return host
 
 
-def build_pair_link(config):
+def build_pair_link(config, token=None):
     host = resolve_pair_host(getattr(config, "server_host", ""))
     port = getattr(config, "server_port", 8000)
     key = str(getattr(config, "key", "") or "")
-    name = str(getattr(config, "local_name", "") or "")
+    name = getattr(config, "local_name", "")
     file_port = getattr(config, "file_server_port", 8899)
-    query = urlencode(
-        {
-            "host": host,
-            "port": port,
-            "key": key,
-            "name": name,
-            "file_port": file_port,
-        },
-        quote_via=quote,
-    )
+    params = {
+        "host": host,
+        "port": port,
+        "name": name,
+        "file_port": file_port,
+    }
+    if token is None and key:
+        token = create_pair_token(key)
+    if token:
+        params["token"] = str(token)
+    else:
+        params["key"] = key
+    query = urlencode(params, quote_via=quote)
     return f"syncclipboard://pair?{query}"
 
 

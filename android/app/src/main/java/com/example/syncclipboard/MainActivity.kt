@@ -115,9 +115,33 @@ class MainActivity : AppCompatActivity() {
 
         var loadedConfig = AppConfig.load(this)
         parsePairLink(intent?.data)?.let { link ->
-            loadedConfig = loadedConfig.copy(serverUrl = link.serverUrl, secret = link.secret)
-            AppConfig.save(this, loadedConfig)
-            AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
+            if (link.secret.isNotEmpty()) {
+                loadedConfig = loadedConfig.copy(serverUrl = link.serverUrl, secret = link.secret)
+                AppConfig.save(this, loadedConfig)
+                AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
+            } else {
+                AppState.log(this, "正在领取一次性配对令牌…")
+                networkExecutor.execute {
+                    val result = runCatching {
+                        ProtocolClient.claimPairToken(link.serverUrl, link.token)
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        result.onSuccess { secret ->
+                            val updated = AppConfig.load(this).copy(
+                                serverUrl = link.serverUrl,
+                                secret = secret,
+                            )
+                            AppConfig.save(this, updated)
+                            configState = updated
+                            AppState.log(this, "扫码配对成功，已填入服务器 ${link.serverUrl}")
+                        }.onFailure {
+                            AppState.log(this, "扫码配对失败：" + it.message)
+                            toast("扫码配对失败：" + (it.message ?: "请重新生成二维码"))
+                        }
+                    }
+                }
+            }
         }
         configState = loadedConfig
         selectedTreeUri = loadedConfig.downloadTreeUri
@@ -784,13 +808,14 @@ private fun FolderSummary(
         }
     }
 }
-private data class PairLink(val serverUrl: String, val secret: String)
+private data class PairLink(val serverUrl: String, val secret: String, val token: String)
 
 private fun parsePairLink(uri: Uri?): PairLink? {
     if (uri == null || uri.scheme != "syncclipboard" || uri.host != "pair") return null
     val host = uri.getQueryParameter("host")?.trim().orEmpty()
     val port = uri.getQueryParameter("port")?.trim()?.toIntOrNull() ?: 8000
     val key = uri.getQueryParameter("key")?.trim().orEmpty()
-    if (host.isEmpty() || key.isEmpty() || port !in 1..65535) return null
-    return PairLink("http://$host:$port", key)
+    val token = uri.getQueryParameter("token")?.trim().orEmpty()
+    if (host.isEmpty() || port !in 1..65535 || (key.isEmpty() && token.isEmpty())) return null
+    return PairLink("http://$host:$port", key, token)
 }

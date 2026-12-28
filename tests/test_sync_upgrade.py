@@ -116,6 +116,24 @@ class TestServerHistoryAndDiagnostics(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(sync_history.count(), 0)
 
+    def test_pair_claim_exchanges_one_time_token_for_key(self):
+        from common.pair_token import create_pair_token, parse_pair_token
+
+        expired = create_pair_token("secret", ttl=60, now=1000)
+        self.assertIsNotNone(parse_pair_token("secret", expired, now=1000))
+        self.assertIsNone(parse_pair_token("secret", expired, now=1061))
+        self.assertIsNone(parse_pair_token("secret", expired + "x", now=1000))
+        self.assertIsNone(parse_pair_token("wrong", expired, now=1000))
+
+        token = create_pair_token("secret")
+        resp = self.client.post("/pair/claim", json={"token": token})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["key"], "secret")
+        replay = self.client.post("/pair/claim", json={"token": token})
+        self.assertEqual(replay.status_code, 403)
+        invalid = self.client.post("/pair/claim", json={"token": "bad-token"})
+        self.assertEqual(invalid.status_code, 403)
+
     def test_file_sync_records_file_history(self):
         with patch.object(flask_app, "notify_clients"), \
              patch.object(flask_app, "touch_client"), \
@@ -349,13 +367,19 @@ class TestDoctorAndPairing(unittest.TestCase):
         self.assertFalse(any(item["title"] == "共享密钥" and item["ok"] for item in results))
 
     def test_pair_link_and_qr_pixmap(self):
+        from urllib.parse import parse_qs, urlparse
+
+        from common.pair_token import parse_pair_token
         from gui.qt_pairing import build_pair_link, make_qr_pixmap, resolve_pair_host
 
         link = build_pair_link(self._config())
         self.assertTrue(link.startswith("syncclipboard://pair?"))
-        self.assertIn("host=192.168.1.10", link)
-        self.assertIn("port=8000", link)
-        self.assertIn("key=secret", link)
+        query = parse_qs(urlparse(link).query)
+        self.assertEqual(query["host"], ["192.168.1.10"])
+        self.assertEqual(query["port"], ["8000"])
+        self.assertNotIn("key", query)
+        token = query["token"][0]
+        self.assertIsNotNone(parse_pair_token("secret", token))
         self.assertNotEqual(resolve_pair_host("127.0.0.1"), "127.0.0.1")
         pixmap = make_qr_pixmap(link)
         self.assertIsNotNone(pixmap)

@@ -138,6 +138,9 @@ Window {
         theme: theme
         backend: root.appBackend
         open: root.pairOpen
+        onOpenChanged: {
+            if (open && backend) backend.refresh_pairing()
+        }
         onCloseRequested: root.pairOpen = false
     }
     CommandPalette {
