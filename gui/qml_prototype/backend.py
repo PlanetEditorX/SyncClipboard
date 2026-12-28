@@ -8,6 +8,7 @@ import json
 import shutil
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -40,6 +41,13 @@ from gui.qt_theme import system_prefers_dark
 
 REQUEST_TIMEOUT = (1.2, 3)
 POLL_INTERVAL_MS = 5000
+
+
+def _safe_get(url, **kwargs):
+    try:
+        return requests.get(url, timeout=REQUEST_TIMEOUT, **kwargs)
+    except requests.RequestException:
+        return None
 HISTORY_PAGE_SIZE = 50
 HISTORY_MAX_RECORDS = 500
 
@@ -573,120 +581,133 @@ class Backend(QObject):
             "canManage": False,
             "clientsSummary": "",
         }
-        try:
-            status = requests.get(f"{base}/status", timeout=REQUEST_TIMEOUT)
-            if status.status_code == 200:
-                payload["serverAlive"] = True
-                payload["online"] = True
-        except requests.RequestException:
-            pass
+        ping_url = f"http://127.0.0.1:{self._file_server_port}/ping"
+        downloads_url = f"http://127.0.0.1:{self._file_server_port}/downloads"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            status_future = pool.submit(_safe_get, f"{base}/status")
+            ping_future = pool.submit(_safe_get, ping_url)
+            status = status_future.result()
+            ping = ping_future.result()
+        if status is not None and status.status_code == 200:
+            payload["serverAlive"] = True
+            payload["online"] = True
         if not payload["serverAlive"]:
             payload["statusText"] = "未连接"
-        try:
-            diag = requests.get(
-                f"{base}/diagnostics",
-                headers={"key": self._key},
-                timeout=REQUEST_TIMEOUT,
-            ) if payload["serverAlive"] else None
-            if diag is not None and diag.status_code == 200:
-                data = diag.json()
-                server = data.get("server") or {}
-                payload["online"] = True
-                payload["serverAlive"] = True
-                payload["serverVersion"] = str(server.get("version") or "")
-                payload["addressesText"] = "、".join(server.get("addresses") or [])
-                payload["historyCount"] = int(data.get("history_count") or 0)
-                latest = data.get("latest_text")
-                if isinstance(latest, dict):
-                    payload["latestSummary"] = (
-                        f"来自 {latest.get('source') or '未知'} · {latest.get('length', 0)} 字"
+        payload["fileAlive"] = ping is not None and ping.status_code == 200
+
+        diag = history_resp = clients_resp = downloads_resp = None
+        if payload["serverAlive"] or payload["fileAlive"]:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                diag_future = (
+                    pool.submit(
+                        _safe_get,
+                        f"{base}/diagnostics",
+                        headers={"key": self._key},
                     )
-            elif diag is not None and diag.status_code == 403:
-                payload["statusText"] = "密钥不匹配"
-        except requests.RequestException:
-            pass
-        try:
-            history_resp = requests.get(
-                f"{base}/history",
-                headers={"key": self._key},
-                params={"limit": 30},
-                timeout=REQUEST_TIMEOUT,
-            ) if payload["serverAlive"] else None
-            if history_resp is not None and history_resp.status_code == 200:
-                data = history_resp.json()
-                if isinstance(data, dict) and data.get("status") == "ok":
-                    payload["history"] = [
-                        _normalize_history(entry)
-                        for entry in (data.get("items") or [])
-                        if isinstance(entry, dict)
-                    ]
-                    payload["historyCount"] = int(data.get("total") or len(payload["history"]))
-        except requests.RequestException:
-            pass
-        try:
-            clients_resp = requests.get(
-                f"{base}/clients",
-                headers={"key": self._key},
-                params={"probe": 1},
-                timeout=REQUEST_TIMEOUT,
-            ) if payload["serverAlive"] else None
-            if clients_resp is not None and clients_resp.status_code == 200:
-                data = clients_resp.json()
-                if isinstance(data, dict):
-                    payload["devices"] = [
-                        _normalize_device(entry)
-                        for entry in (data.get("clients") or [])
-                        if isinstance(entry, dict)
-                    ]
-                    payload["canManage"] = bool(data.get("can_manage"))
-                    summary = data.get("summary") or {}
-                    rate = summary.get("push_rate")
-                    rate_text = f"{rate:.1f}%" if isinstance(rate, (int, float)) else "—"
-                    payload["clientsSummary"] = (
-                        f"共 {summary.get('total', len(payload['devices']))} 台 · "
-                        f"在线 {summary.get('online', 0)} · "
-                        f"轮询 {summary.get('polling', summary.get('unknown', 0))} · "
-                        f"黑名单 {summary.get('blacklisted', 0)} · 推送率 {rate_text}"
-                    )
-        except requests.RequestException:
-            pass
-        try:
-            ping = requests.get(
-                f"http://127.0.0.1:{self._file_server_port}/ping", timeout=REQUEST_TIMEOUT
-            )
-            payload["fileAlive"] = ping.status_code == 200
-        except requests.RequestException:
-            pass
-        if payload["fileAlive"]:
-            try:
-                downloads_resp = requests.get(
-                    f"http://127.0.0.1:{self._file_server_port}/downloads",
-                    headers={"key": self._key},
-                    timeout=REQUEST_TIMEOUT,
+                    if payload["serverAlive"]
+                    else None
                 )
-                if downloads_resp.status_code == 200:
-                    downloads = downloads_resp.json()
-                    if isinstance(downloads, dict):
-                        sessions = downloads.get("sessions") or []
-                        events = downloads.get("records") or []
-                        payload["downloadSessions"] = [
-                            _normalize_download_session(row)
-                            for row in sessions if isinstance(row, dict)
-                        ]
-                        payload["downloadEvents"] = [
-                            _normalize_download_event(row)
-                            for row in events[:30] if isinstance(row, dict)
-                        ]
-                        active = sum(1 for s in payload["downloadSessions"] if s["state"] != "completed")
-                        completed = int(downloads.get("completed_downloads") or 0)
-                        total_bytes = downloads.get("bytes_sent_total") or 0
-                        payload["downloadSummary"] = (
-                            f"{active} 个传输中 · 已完成 {completed} 次 · 累计已发 {_format_size(total_bytes)}"
-                            if (payload["downloadSessions"] or completed or total_bytes)
-                            else "暂无下载记录"
-                        )
-            except requests.RequestException:
-                pass
+                history_future = (
+                    pool.submit(
+                        _safe_get,
+                        f"{base}/history",
+                        headers={"key": self._key},
+                        params={"limit": 30},
+                    )
+                    if payload["serverAlive"]
+                    else None
+                )
+                clients_future = (
+                    pool.submit(
+                        _safe_get,
+                        f"{base}/clients",
+                        headers={"key": self._key},
+                        params={"probe": 1},
+                    )
+                    if payload["serverAlive"]
+                    else None
+                )
+                downloads_future = (
+                    pool.submit(
+                        _safe_get,
+                        downloads_url,
+                        headers={"key": self._key},
+                    )
+                    if payload["fileAlive"]
+                    else None
+                )
+                if diag_future is not None:
+                    diag = diag_future.result()
+                if history_future is not None:
+                    history_resp = history_future.result()
+                if clients_future is not None:
+                    clients_resp = clients_future.result()
+                if downloads_future is not None:
+                    downloads_resp = downloads_future.result()
+
+        if diag is not None and diag.status_code == 200:
+            data = diag.json()
+            server = data.get("server") or {}
+            payload["online"] = True
+            payload["serverAlive"] = True
+            payload["serverVersion"] = str(server.get("version") or "")
+            payload["addressesText"] = "、".join(server.get("addresses") or [])
+            payload["historyCount"] = int(data.get("history_count") or 0)
+            latest = data.get("latest_text")
+            if isinstance(latest, dict):
+                payload["latestSummary"] = (
+                    f"来自 {latest.get('source') or '未知'} · {latest.get('length', 0)} 字"
+                )
+        elif diag is not None and diag.status_code == 403:
+            payload["statusText"] = "密钥不匹配"
+        if history_resp is not None and history_resp.status_code == 200:
+            data = history_resp.json()
+            if isinstance(data, dict) and data.get("status") == "ok":
+                payload["history"] = [
+                    _normalize_history(entry)
+                    for entry in (data.get("items") or [])
+                    if isinstance(entry, dict)
+                ]
+                payload["historyCount"] = int(data.get("total") or len(payload["history"]))
+        if clients_resp is not None and clients_resp.status_code == 200:
+            data = clients_resp.json()
+            if isinstance(data, dict):
+                payload["devices"] = [
+                    _normalize_device(entry)
+                    for entry in (data.get("clients") or [])
+                    if isinstance(entry, dict)
+                ]
+                payload["canManage"] = bool(data.get("can_manage"))
+                summary = data.get("summary") or {}
+                rate = summary.get("push_rate")
+                rate_text = f"{rate:.1f}%" if isinstance(rate, (int, float)) else "—"
+                payload["clientsSummary"] = (
+                    f"共 {summary.get('total', len(payload['devices']))} 台 · "
+                    f"在线 {summary.get('online', 0)} · "
+                    f"轮询 {summary.get('polling', summary.get('unknown', 0))} · "
+                    f"黑名单 {summary.get('blacklisted', 0)} · 推送率 {rate_text}"
+                )
+        if downloads_resp is not None and downloads_resp.status_code == 200:
+            downloads = downloads_resp.json()
+            if isinstance(downloads, dict):
+                sessions = downloads.get("sessions") or []
+                events = downloads.get("records") or []
+                payload["downloadSessions"] = [
+                    _normalize_download_session(row)
+                    for row in sessions if isinstance(row, dict)
+                ]
+                payload["downloadEvents"] = [
+                    _normalize_download_event(row)
+                    for row in events[:30] if isinstance(row, dict)
+                ]
+                active = sum(1 for s in payload["downloadSessions"] if s["state"] != "completed")
+                completed = int(downloads.get("completed_downloads") or 0)
+                total_bytes = downloads.get("bytes_sent_total") or 0
+                payload["downloadSummary"] = (
+                    f"{active} 个传输中 · 已完成 {completed} 次 · 累计已发 {_format_size(total_bytes)}"
+                    if (payload["downloadSessions"] or completed or total_bytes)
+                    else "暂无下载记录"
+                )
         online_count = sum(1 for d in payload["devices"] if d.get("online") is True)
         if payload["online"]:
             payload["statusText"] = f"已连接 · {online_count} 台设备在线" if online_count else "已连接"

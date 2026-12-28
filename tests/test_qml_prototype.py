@@ -706,6 +706,114 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertTrue(window.property("sidebarCollapsed"))
         window.close()
 
+    def test_poll_worker_runs_secondary_requests_concurrently(self):
+        import threading
+        import time
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        backend.demo = False
+        backend._server_host = "127.0.0.1"
+        backend._server_port = 8000
+        backend._file_server_port = 8899
+        backend._key = "secret"
+        lock = threading.Lock()
+        active = [0]
+        max_active = [0]
+        calls = []
+
+        def fake_get(url, **kwargs):
+            with lock:
+                calls.append(url)
+                active[0] += 1
+                max_active[0] = max(max_active[0], active[0])
+            time.sleep(0.12)
+            with lock:
+                active[0] -= 1
+            if url.endswith("/status") or url.endswith("/ping"):
+                return MagicMock(status_code=200)
+            response = MagicMock(status_code=200)
+            if url.endswith("/diagnostics"):
+                response.json.return_value = {
+                    "server": {"version": "1.13.5", "addresses": ["192.168.1.10"]},
+                    "history_count": 2,
+                    "latest_text": {"source": "PC", "length": 5},
+                }
+            elif url.endswith("/history"):
+                response.json.return_value = {
+                    "status": "ok",
+                    "total": 2,
+                    "items": [
+                        {
+                            "id": "h1",
+                            "type": "text",
+                            "content": "hello",
+                            "source": "PC",
+                            "timestamp": "2026-12-28T10:00:00",
+                        }
+                    ],
+                }
+            elif url.endswith("/clients"):
+                response.json.return_value = {
+                    "clients": [],
+                    "can_manage": True,
+                    "summary": {
+                        "total": 0,
+                        "online": 0,
+                        "polling": 0,
+                        "blacklisted": 0,
+                        "push_rate": 100.0,
+                    },
+                }
+            elif url.endswith("/downloads"):
+                response.json.return_value = {
+                    "sessions": [],
+                    "records": [],
+                    "completed_downloads": 0,
+                    "bytes_sent_total": 0,
+                }
+            return response
+
+        with patch("gui.qml_prototype.backend.requests.get", side_effect=fake_get):
+            backend._poll_worker()
+        self.app.processEvents()
+        self.assertGreaterEqual(max_active[0], 4)
+        self.assertTrue(backend.serverAlive)
+        self.assertTrue(backend.fileAlive)
+        self.assertTrue(backend.canManage)
+        self.assertEqual(backend.historyCount, 2)
+        self.assertEqual(len(backend.historyItems), 1)
+        self.assertEqual(
+            {url.rsplit("/", 1)[-1] for url in calls},
+            {"status", "ping", "diagnostics", "history", "clients", "downloads"},
+        )
+
+    def test_poll_worker_skips_protected_requests_when_server_offline(self):
+        import requests
+        from gui.qml_prototype.backend import Backend
+
+        backend = Backend(demo=True)
+        backend.demo = False
+        backend._server_host = "127.0.0.1"
+        backend._server_port = 8000
+        backend._file_server_port = 8899
+        backend._key = "secret"
+        calls = []
+
+        def fake_get(url, **kwargs):
+            calls.append(url)
+            raise requests.RequestException("offline")
+
+        with patch("gui.qml_prototype.backend.requests.get", side_effect=fake_get):
+            backend._poll_worker()
+        self.app.processEvents()
+        self.assertFalse(backend.serverAlive)
+        self.assertFalse(backend.fileAlive)
+        self.assertFalse(backend.online)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(any(url.endswith("/status") for url in calls))
+        self.assertTrue(any(url.endswith("/ping") for url in calls))
+
     def test_window_loader_creates_qml_window(self):
         from gui.qml_prototype.window import load_qml_window
 
