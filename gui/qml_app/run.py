@@ -1,9 +1,9 @@
 """运行 Qt Quick/QML 界面原型。
 
 用法：
-    python gui/qml_prototype/run.py            # 读取现有配置并连接服务端
-    python gui/qml_prototype/run.py --demo     # 演示数据，不连服务端
-    python gui/qml_prototype/run.py --screenshot out.png --demo --theme dark
+    python gui/qml_app/run.py            # 读取现有配置并连接服务端
+    python gui/qml_app/run.py --demo     # 演示数据，不连服务端
+    python gui/qml_app/run.py --screenshot out.png --demo --theme dark
 """
 
 import argparse
@@ -44,7 +44,7 @@ def main(argv=None):
     from PySide6.QtCore import QTimer, QUrl, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
-    from gui.qml_prototype.backend import Backend
+    from gui.qml_app.backend import Backend
 
     def _qt_message(mode, context, message):
         print(f"[QML] {message}", file=sys.stderr)
@@ -70,7 +70,7 @@ def main(argv=None):
         return 1
 
     window = engine.rootObjects()[0]
-    from gui.qml_prototype.window import fit_window_to_screen
+    from gui.qml_app.window import fit_window_to_screen
 
     fit_window_to_screen(window, persist=not args.demo and not args.screenshot)
     if args.page:

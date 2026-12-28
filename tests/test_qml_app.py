@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-QML_DIR = Path(__file__).resolve().parent.parent / "gui" / "qml_prototype" / "qml"
+QML_DIR = Path(__file__).resolve().parent.parent / "gui" / "qml_app" / "qml"
 
 
-class TestQmlPrototype(unittest.TestCase):
+class TestQmlApp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -21,7 +21,7 @@ class TestQmlPrototype(unittest.TestCase):
                 raise unittest.SkipTest(f"无法创建 QApplication: {exc}")
 
     def test_demo_backend_exposes_design_data(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         self.assertTrue(backend.online)
@@ -43,7 +43,7 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertEqual(first["actionLabel"], "黑名单")
 
     def test_preview_modes_update_without_touching_config(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         toasts = []
@@ -63,7 +63,7 @@ class TestQmlPrototype(unittest.TestCase):
     def test_save_connection_and_sync_mode_persist_to_config(self):
         import json
         from gui.config_manager import ConfigManager
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
@@ -181,7 +181,7 @@ class TestQmlPrototype(unittest.TestCase):
     def test_qml_main_loads_all_pages(self):
         from PySide6.QtCore import QUrl
         from PySide6.QtQml import QQmlApplicationEngine
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         engine = QQmlApplicationEngine()
@@ -199,7 +199,7 @@ class TestQmlPrototype(unittest.TestCase):
     def test_command_palette_searches_and_navigates(self):
         from PySide6.QtCore import Q_ARG, QMetaObject, QUrl
         from PySide6.QtQml import QQmlApplicationEngine
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         engine = QQmlApplicationEngine()
@@ -231,12 +231,12 @@ class TestQmlPrototype(unittest.TestCase):
         window.close()
 
     def test_demo_client_actions_do_not_call_server(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         toasts = []
         backend.toast.connect(toasts.append)
-        with patch("gui.qml_prototype.backend.requests.post") as post:
+        with patch("gui.qml_app.backend.requests.post") as post:
             self.assertFalse(backend.remove_client("PLOT-PC"))
             self.assertFalse(backend.set_blacklist("PLOT-PC", True))
         post.assert_not_called()
@@ -246,7 +246,7 @@ class TestQmlPrototype(unittest.TestCase):
         import json
         from types import SimpleNamespace
         from gui.config_manager import ConfigManager
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         with tempfile.TemporaryDirectory() as temp_dir:
             temp = Path(temp_dir)
@@ -328,7 +328,7 @@ class TestQmlPrototype(unittest.TestCase):
     def test_history_query_uses_server_search_and_pagination(self):
         import time
         import requests
-        from gui.qml_prototype.backend import HISTORY_PAGE_SIZE, Backend
+        from gui.qml_app.backend import HISTORY_PAGE_SIZE, Backend
 
         backend = Backend(demo=True)
         backend.query_history("设计稿", "", 0)
@@ -374,7 +374,7 @@ class TestQmlPrototype(unittest.TestCase):
             make_response(120, ["第二页 C"]),
         ]
         with patch(
-            "gui.qml_prototype.backend.requests.get", side_effect=responses
+            "gui.qml_app.backend.requests.get", side_effect=responses
         ) as getter:
             backend.query_history("周报", "text", 0)
             deadline = time.time() + 3
@@ -409,7 +409,7 @@ class TestQmlPrototype(unittest.TestCase):
             self.assertEqual(kwargs["params"]["offset"], 2)
 
         with patch(
-            "gui.qml_prototype.backend.requests.get",
+            "gui.qml_app.backend.requests.get",
             side_effect=requests.RequestException("offline"),
         ):
             backend.query_history("", "", 0)
@@ -424,14 +424,14 @@ class TestQmlPrototype(unittest.TestCase):
 
     def test_load_log_reads_requested_source(self):
         from types import SimpleNamespace
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         snapshot = SimpleNamespace(
             ok=True, text="line one\nline two", title="客户端日志",
             line_count=2, path=Path("client.log"), truncated=False,
         )
-        with patch("gui.qml_prototype.backend.read_log", return_value=snapshot) as reader:
+        with patch("gui.qml_app.backend.read_log", return_value=snapshot) as reader:
             backend.load_log("client")
         reader.assert_called_once_with("client")
         self.assertEqual(backend.logSource, "client")
@@ -442,12 +442,12 @@ class TestQmlPrototype(unittest.TestCase):
             ok=False, error="尚未生成日志文件：server.log", text="",
             title="服务日志", line_count=0, path=Path("server.log"), truncated=False,
         )
-        with patch("gui.qml_prototype.backend.read_log", return_value=failure):
+        with patch("gui.qml_app.backend.read_log", return_value=failure):
             backend.load_log("server")
         self.assertIn("尚未生成日志文件", backend.logText)
 
     def test_demo_quick_actions_do_not_touch_system(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         toasts = []
@@ -464,12 +464,12 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertFalse(backend.autoStart)
 
     def test_demo_check_updates_is_offline_and_reports_message(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         toasts = []
         backend.toast.connect(toasts.append)
-        with patch("gui.qml_prototype.backend.check_for_update") as checker:
+        with patch("gui.qml_app.backend.check_for_update") as checker:
             backend.check_updates()
         checker.assert_not_called()
         self.assertIn("已是最新版本", backend.updateMessage)
@@ -477,13 +477,13 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertTrue(any("已是最新版本" in message for message in toasts))
 
     def test_update_check_result_sets_message(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         backend._manager = object()  # 让保存/下载分支按非 demo 处理时也不误写配置
         toasts = []
         backend.toast.connect(toasts.append)
-        with patch("gui.qml_prototype.backend.is_self_update_available", return_value=True):
+        with patch("gui.qml_app.backend.is_self_update_available", return_value=True):
             backend._apply_update_result(
                 '{"error":"","has_update":true,"latest":"1.13.0","current":"1.12.32",'
                 '"download_url":"https://example.com/app.zip"}'
@@ -500,7 +500,7 @@ class TestQmlPrototype(unittest.TestCase):
 
     def test_update_download_flow_ready_then_apply(self):
         import time
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         backend.demo = False
@@ -517,8 +517,8 @@ class TestQmlPrototype(unittest.TestCase):
                 progress(40, 100)
                 progress(100, 100)
 
-        with patch("gui.qml_prototype.backend.download_file", side_effect=fake_download), \
-             patch("gui.qml_prototype.backend.extract_package", return_value=Path("/tmp/payload")):
+        with patch("gui.qml_app.backend.download_file", side_effect=fake_download), \
+             patch("gui.qml_app.backend.extract_package", return_value=Path("/tmp/payload")):
             backend.start_update_download()
             deadline = time.time() + 15
             while backend.updateState == "downloading" and time.time() < deadline:
@@ -530,17 +530,17 @@ class TestQmlPrototype(unittest.TestCase):
         self.assertIn("已就绪", backend.updateMessage)
 
         fake_app = MagicMock()
-        with patch("gui.qml_prototype.backend.is_self_update_available", return_value=True), \
-             patch("gui.qml_prototype.backend.resolve_app_dir", return_value=Path("/app")), \
-             patch("gui.qml_prototype.backend.ensure_writable"), \
-             patch("gui.qml_prototype.backend.launch_updater") as launcher, \
+        with patch("gui.qml_app.backend.is_self_update_available", return_value=True), \
+             patch("gui.qml_app.backend.resolve_app_dir", return_value=Path("/app")), \
+             patch("gui.qml_app.backend.ensure_writable"), \
+             patch("gui.qml_app.backend.launch_updater") as launcher, \
              patch("PySide6.QtGui.QGuiApplication.instance", return_value=fake_app):
             backend.apply_update()
         launcher.assert_called_once()
         fake_app.quit.assert_called_once()
 
     def test_cancel_download_posts_to_local_file_server(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         backend.demo = False
@@ -550,7 +550,7 @@ class TestQmlPrototype(unittest.TestCase):
         backend.toast.connect(toasts.append)
         response = MagicMock(status_code=200)
         response.json.return_value = {"status": "ok", "message": "已停止传输并取消共享"}
-        with patch("gui.qml_prototype.backend.requests.post", return_value=response) as post, \
+        with patch("gui.qml_app.backend.requests.post", return_value=response) as post, \
              patch.object(Backend, "refresh", lambda self: None):
             self.assertTrue(backend.cancel_download("f1", "phone@192.168.1.31"))
         url, kwargs = post.call_args[0][0], post.call_args[1]
@@ -564,7 +564,7 @@ class TestQmlPrototype(unittest.TestCase):
 
     def test_managed_quick_actions_call_tray_manager(self):
         from types import SimpleNamespace
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         owner = SimpleNamespace(
             config=None,
@@ -583,7 +583,7 @@ class TestQmlPrototype(unittest.TestCase):
 
     def test_log_copy_and_settings_validation_and_path_picker(self):
         from PySide6.QtGui import QGuiApplication
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         toasts = []
@@ -625,22 +625,22 @@ class TestQmlPrototype(unittest.TestCase):
         picker.assert_called_once()
 
     def test_system_color_scheme_listener_updates_dark(self):
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         backend._appearance_mode = "System"
         backend._dark = False
         changes = []
         backend.changed.connect(lambda: changes.append(backend.dark))
-        with patch("gui.qml_prototype.backend.system_prefers_dark", return_value=True):
+        with patch("gui.qml_app.backend.system_prefers_dark", return_value=True):
             backend._on_system_color_scheme_changed()
         self.assertTrue(backend.dark)
         self.assertEqual(changes, [True])
-        with patch("gui.qml_prototype.backend.system_prefers_dark", return_value=True):
+        with patch("gui.qml_app.backend.system_prefers_dark", return_value=True):
             backend._on_system_color_scheme_changed()
         self.assertEqual(changes, [True])
         backend._appearance_mode = "Dark"
-        with patch("gui.qml_prototype.backend.system_prefers_dark", return_value=False):
+        with patch("gui.qml_app.backend.system_prefers_dark", return_value=False):
             backend._on_system_color_scheme_changed()
         self.assertTrue(backend.dark)
         self.assertEqual(changes, [True])
@@ -649,7 +649,7 @@ class TestQmlPrototype(unittest.TestCase):
         import json
         from types import SimpleNamespace
         from gui.config_manager import ConfigManager
-        from gui.qml_prototype.window import (
+        from gui.qml_app.window import (
             load_window_geometry,
             save_window_geometry,
         )
@@ -689,7 +689,7 @@ class TestQmlPrototype(unittest.TestCase):
     def test_responsive_properties_follow_window_width(self):
         from PySide6.QtCore import QUrl
         from PySide6.QtQml import QQmlApplicationEngine
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         engine = QQmlApplicationEngine()
@@ -712,7 +712,7 @@ class TestQmlPrototype(unittest.TestCase):
         window.close()
 
     def test_window_loader_creates_qml_window(self):
-        from gui.qml_prototype.window import load_qml_window
+        from gui.qml_app.window import load_qml_window
 
         engine, backend, window = load_qml_window(demo=True)
         self.assertIsNotNone(window)
@@ -722,15 +722,15 @@ class TestQmlPrototype(unittest.TestCase):
 
     def test_qml_main_window_adapter_matches_tray_interface(self):
         from types import SimpleNamespace
-        from gui.qml_prototype.backend import Backend
-        from gui.qml_prototype.window import QmlMainWindow
+        from gui.qml_app.backend import Backend
+        from gui.qml_app.window import QmlMainWindow
 
         snapshot = SimpleNamespace(
             ok=True, text="adapter log", title="服务日志",
             line_count=1, path=Path("server.log"), truncated=False,
         )
         with patch.object(Backend, "refresh", lambda self: None), \
-             patch("gui.qml_prototype.backend.read_log", return_value=snapshot):
+             patch("gui.qml_app.backend.read_log", return_value=snapshot):
             adapter = QmlMainWindow(manager=None)
             self.assertTrue(adapter.ok)
             adapter.backend._timer.stop()
@@ -748,7 +748,7 @@ class TestQmlPrototype(unittest.TestCase):
 
     def test_copy_text_updates_clipboard(self):
         from PySide6.QtGui import QGuiApplication
-        from gui.qml_prototype.backend import Backend
+        from gui.qml_app.backend import Backend
 
         backend = Backend(demo=True)
         clip = QGuiApplication.clipboard()

@@ -470,7 +470,7 @@ class TrayManager(QObject):
         ) == "1"
         if not legacy_forced:
             try:
-                from gui.qml_prototype.window import QmlMainWindow
+                from gui.qml_app.window import QmlMainWindow
 
                 adapter = QmlMainWindow(manager=self)
                 if adapter.ok:

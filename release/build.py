@@ -17,7 +17,7 @@ SPEC_DIR = RELEASE_DIR / "spec"
 ENTRY_SCRIPT = PROJECT_ROOT / "gui" / "run.py"
 ICON_FILE = PROJECT_ROOT / "gui" / "icon" / "icon-active.png"
 MANIFEST_FILE = RELEASE_DIR / "app.manifest"
-QML_DIR = PROJECT_ROOT / "gui" / "qml_prototype" / "qml"
+QML_DIR = PROJECT_ROOT / "gui" / "qml_app" / "qml"
 
 
 def _configure_stdout():
@@ -55,7 +55,7 @@ def build_command():
 
     PySide6 有官方 hook，Qt 的 DLL 与平台插件会自动收集；界面已切换为
     Qt Quick/QML，需要保留 QtQml/QtQuick 与 qrcode，并把 QML 文件
-    打进包内（gui/qml_prototype/qml）。二维码用内置 PNG 编码写入，
+    打进包内（gui/qml_app/qml）。二维码用内置 PNG 编码写入，
     Pillow 仅测试使用，打包时整体排除（省约 12MB）。
     """
     return [
@@ -85,7 +85,7 @@ def build_command():
         "--hidden-import=qrcode",
         "--hidden-import=PySide6.QtQml",
         "--hidden-import=PySide6.QtQuick",
-        f"--add-data={QML_DIR}{os.pathsep}gui/qml_prototype/qml",
+        f"--add-data={QML_DIR}{os.pathsep}gui/qml_app/qml",
         "--exclude-module=tkinter",
         "--exclude-module=customtkinter",
         "--exclude-module=PIL",

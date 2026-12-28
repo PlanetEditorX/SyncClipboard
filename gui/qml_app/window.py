@@ -9,11 +9,11 @@ def _resolve_qml_dir():
     if getattr(sys, "frozen", False):
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
-            candidate = Path(meipass) / "gui" / "qml_prototype" / "qml"
+            candidate = Path(meipass) / "gui" / "qml_app" / "qml"
             if candidate.is_dir():
                 return candidate
         bundle = Path(sys.executable).resolve().parent / "_internal"
-        candidate = bundle / "gui" / "qml_prototype" / "qml"
+        candidate = bundle / "gui" / "qml_app" / "qml"
         if candidate.is_dir():
             return candidate
     return Path(__file__).resolve().parent / "qml"
@@ -30,7 +30,7 @@ def load_qml_window(manager=None, demo=False, theme=None):
     """
     from PySide6.QtCore import QUrl
     from PySide6.QtQml import QQmlApplicationEngine
-    from gui.qml_prototype.backend import Backend
+    from gui.qml_app.backend import Backend
 
     backend = Backend(demo=demo, manager=manager)
     if theme == "dark":
