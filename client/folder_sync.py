@@ -367,6 +367,8 @@ class FolderSyncEngine:
         self.root_path = Path(self.entry.get("path") or "")
         self.name = self.entry.get("name") or self.folder_id
         self.sync_deletes = bool(self.entry.get("sync_deletes"))
+        direction = str(self.entry.get("direction") or "both").strip().lower()
+        self.direction = direction if direction in ("both", "upload", "download") else "both"
         self.base_url = (base_url or f"http://{server_host}:{self.server_port}").rstrip("/")
         self.session = session or requests.Session()
         root = state_root(self.base_dir)
@@ -578,14 +580,32 @@ class FolderSyncEngine:
         local, ignored = self.scan_local()
         last_error = None
         for attempt in range(max_attempts):
-            manifest = self.fetch_manifest(revision)
-            remote_entries = manifest.get("entries") or []
-            remote_full = bool(manifest.get("full"))
-            manifest_rev = int(manifest.get("revision", 0))
-            plan = plan_sync(
-                local, base, remote_entries, remote_full,
-                self.sync_deletes, self.device, ignored_paths=ignored,
-            )
+            if self.direction == "upload":
+                plan = self._plan_upload_only(local, base, ignored)
+                manifest_rev = revision if isinstance(revision, int) else 0
+            else:
+                manifest = self.fetch_manifest(
+                    revision if self.direction == "both" else None
+                )
+                remote_entries = manifest.get("entries") or []
+                remote_full = bool(manifest.get("full"))
+                manifest_rev = int(manifest.get("revision", 0))
+                plan = plan_sync(
+                    local, base, remote_entries, remote_full,
+                    self.sync_deletes, self.device, ignored_paths=ignored,
+                )
+                if self.direction == "download":
+                    plan["pushes"] = []
+                    plan["deletes_remote"] = []
+                    new_baseline = {}
+                    for entry in remote_entries:
+                        path = entry["path"]
+                        if entry.get("deleted") or path in ignored:
+                            continue
+                        new_baseline[path] = _meta(
+                            entry["sha256"], entry["size"], entry.get("mtime_ns", 0)
+                        )
+                    plan["new_baseline"] = new_baseline
             try:
                 self._execute_plan(plan)
             except FolderPathError as exc:
@@ -625,6 +645,46 @@ class FolderSyncEngine:
                 "attempts": attempt + 1,
             }
         raise FolderSyncError(last_error or "多次尝试后仍无法提交")
+
+    def _plan_upload_only(self, local, baseline, ignored):
+        """仅上传：只把本地新增/修改推送到服务端，忽略远端变化。"""
+        baseline = baseline or {}
+        ignored = set(ignored or ())
+        pushes = []
+        deletes_remote = []
+        new_baseline = {}
+        for path in sorted(set(local) | set(baseline)):
+            if path in ignored:
+                if path in baseline:
+                    new_baseline[path] = dict(baseline[path])
+                continue
+            lf = local.get(path)
+            base = baseline.get(path)
+            if lf is None:
+                if (
+                    base is not None
+                    and base.get("state", "synced") == "synced"
+                    and self.sync_deletes
+                ):
+                    deletes_remote.append(path)
+                continue
+            new_baseline[path] = _meta(lf["sha256"], lf["size"], lf["mtime_ns"])
+            if base is None or _sha(base) != lf["sha256"]:
+                pushes.append({
+                    "path": path,
+                    "local_path": path,
+                    "sha256": lf["sha256"],
+                    "size": lf["size"],
+                    "mtime_ns": lf["mtime_ns"],
+                })
+        return {
+            "pushes": pushes,
+            "pulls": [],
+            "deletes_local": [],
+            "deletes_remote": deletes_remote,
+            "conflicts": [],
+            "new_baseline": new_baseline,
+        }
 
     def _execute_plan(self, plan):
         for conflict in plan["conflicts"]:
@@ -677,6 +737,7 @@ class FolderSyncService:
                 "path": entry.get("path") or "",
                 "enabled": bool(entry.get("enabled", True)),
                 "sync_deletes": bool(entry.get("sync_deletes", False)),
+                "direction": str(entry.get("direction") or "both"),
                 "interval_seconds": int(
                     entry.get("interval_seconds") or FOLDER_SYNC_DEFAULT_INTERVAL
                 ),
@@ -724,6 +785,25 @@ class FolderSyncService:
             return True
         except OSError:
             return False
+
+    def wake_folder(self, folder_id=""):
+        """服务端变更唤醒：立即触发指定目录（或全部）同步。"""
+        folder_id = str(folder_id or "").strip()
+        targets = [folder_id] if folder_id else list(self._engines.keys())
+        triggered = False
+        try:
+            self.trigger_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return False
+        for target in targets:
+            if target not in self._engines:
+                continue
+            try:
+                (self.trigger_dir / target).write_text("1", encoding="utf-8")
+                triggered = True
+            except OSError:
+                continue
+        return triggered
 
     def _consume_trigger(self, folder_id):
         path = self.trigger_dir / folder_id

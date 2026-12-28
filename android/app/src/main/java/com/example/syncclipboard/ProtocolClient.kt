@@ -54,6 +54,111 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
         return postJson(config.endpoint("/text_sync"), body)
     }
 
+    fun createSyncFolder(name: String): String {
+        val body = JSONObject()
+            .put("name", name)
+            .put("device", config.deviceName)
+        val result = postJson(config.endpoint("/folder_sync/create"), body)
+        ensureSuccess(result)
+        val json = JSONObject(result.body)
+        if (json.optString("status") != "ok") {
+            throw IOException(json.optString("message", "创建同步目录失败"))
+        }
+        val id = json.optString("folder_id")
+        if (id.isBlank()) throw IOException("服务端未返回同步目录 ID")
+        return id
+    }
+
+    fun folderManifest(folderId: String, since: Long? = null): JSONObject {
+        val endpoint = Uri.parse(config.endpoint("/folder_sync/manifest/$folderId"))
+            .buildUpon()
+            .apply { if (since != null) appendQueryParameter("since", since.toString()) }
+            .build()
+            .toString()
+        val connection = open(endpoint, "GET", mapOf("key" to config.secret))
+        return try {
+            connection.connect()
+            val result = HttpResult(connection.responseCode, readResponse(connection))
+            ensureSuccess(result)
+            JSONObject(result.body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun folderCommit(
+        folderId: String,
+        baseRevision: Long,
+        changes: JSONArray,
+    ): HttpResult {
+        val body = JSONObject()
+            .put("folder_id", folderId)
+            .put("device", config.deviceName)
+            .put("base_revision", baseRevision)
+            .put("changes", changes)
+        return postJson(
+            config.endpoint("/folder_sync/commit"),
+            body,
+            mapOf("key" to config.secret),
+        )
+    }
+
+    fun putFolderBlob(
+        folderId: String,
+        sha256: String,
+        length: Long,
+        openInput: () -> java.io.InputStream,
+    ): HttpResult {
+        val url = config.endpoint("/folder_sync/blob/$folderId/$sha256")
+        val connection = open(url, "PUT", mapOf("key" to config.secret))
+        return try {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/octet-stream")
+            if (length >= 0L) connection.setFixedLengthStreamingMode(length)
+            openInput().use { input ->
+                connection.outputStream.use { output ->
+                    val buffer = ByteArray(1024 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                    }
+                }
+            }
+            val result = HttpResult(connection.responseCode, readResponse(connection))
+            ensureSuccess(result)
+            result
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun downloadFolderBlob(
+        folderId: String,
+        sha256: String,
+        sink: java.io.OutputStream,
+    ) {
+        val url = config.endpoint("/folder_sync/blob/$folderId/$sha256")
+        val connection = open(url, "GET", mapOf("key" to config.secret))
+        try {
+            connection.connect()
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IOException("下载同步文件失败 HTTP $code: ${readResponse(connection)}")
+            }
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(1024 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    sink.write(buffer, 0, read)
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     fun getOnlineClients(): List<OnlineClient> {
         val endpoint = Uri.parse(config.endpoint("/clients/online"))
             .buildUpon()

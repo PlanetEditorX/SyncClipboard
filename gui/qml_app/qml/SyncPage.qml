@@ -410,7 +410,7 @@ Item {
                             border.color: theme.border
                             Column {
                                 x: 12
-                                width: parent.width - 300
+                                width: parent.width - 378
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 3
                                 Row {
@@ -474,6 +474,21 @@ Item {
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: if (page.backend) page.backend.set_folder_sync_deletes(modelData.folder_id, !modelData.sync_deletes)
+                                    }
+                                }
+                                Rectangle {
+                                    width: 72; height: 28; radius: 8
+                                    color: theme.card
+                                    border.width: 1; border.color: theme.border
+                                    Text { anchors.centerIn: parent; text: modelData.directionLabel || "双向"; color: theme.accentStrong; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (!page.backend) return
+                                            var next = modelData.direction === "both" ? "upload"
+                                                : (modelData.direction === "upload" ? "download" : "both")
+                                            page.backend.set_folder_sync_direction(modelData.folder_id, next)
+                                        }
                                     }
                                 }
                                 Rectangle {

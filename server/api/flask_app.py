@@ -2406,6 +2406,40 @@ def folder_sync_get_blob(folder_id, sha256):
                      conditional=True, etag=True, max_age=0)
 
 
+def notify_folder_sync_wake(folder_id, source_device):
+    """目录提交后唤醒其它电脑端立即同步，降低 15 秒轮询延迟。"""
+    try:
+        load_clients_ip()
+    except Exception:  # noqa: BLE001
+        return
+    targets = []
+    for client in list(clients):
+        name = str(client.get("local_name") or "")
+        ip = str(client.get("ip") or "")
+        try:
+            port = int(client.get("port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        os_name = str(client.get("os") or "").lower()
+        if not ip or port <= 0:
+            continue
+        if name in (LOCAL_NAME, source_device) or os_name in ("android", "ios"):
+            continue
+        if is_blacklisted(name):
+            continue
+        targets.append((ip, port, name))
+    for ip, port, name in targets:
+        try:
+            requests.post(
+                f"http://{ip}:{port}/folder_sync/wake",
+                json={"folder_id": folder_id},
+                headers={"key": KEY},
+                timeout=(1, 1.5),
+            )
+        except Exception as exc:  # noqa: BLE001 - 唤醒失败不影响提交结果
+            logging.debug("唤醒客户端 %s 文件夹同步失败: %s", name, exc)
+
+
 @app.route('/folder_sync/commit', methods=['POST'])
 def folder_sync_commit():
     if not require_key():
@@ -2425,6 +2459,13 @@ def folder_sync_commit():
     except InvalidChange as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
     status_code = 409 if result.get("status") == "conflict" else 200
+    if result.get("status") == "ok" and data.get("changes"):
+        threading.Thread(
+            target=notify_folder_sync_wake,
+            args=(data.get("folder_id"), data.get("device") or data.get("source")),
+            name="folder-sync-wake",
+            daemon=True,
+        ).start()
     return jsonify(result), status_code
 
 

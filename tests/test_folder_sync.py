@@ -530,6 +530,75 @@ class FolderSyncIntegrationTest(unittest.TestCase):
                          engine_a.load_state()["files"]["a.txt"]["mtime_ns"])
 
 
+    def test_upload_only_ignores_remote_changes(self):
+        entry = {
+            "folder_id": self.folder_id,
+            "name": "项目资料",
+            "path": str(self.dir_a),
+            "enabled": True,
+            "sync_deletes": False,
+            "direction": "upload",
+            "interval_seconds": 15,
+        }
+        engine = FolderSyncEngine(
+            self.root / "client_a", "127.0.0.1", self.center.port, KEY, "PC-A",
+            entry, base_url=self.center.url,
+        )
+        self._write(self.dir_a, "local.txt", b"local")
+        result = engine.sync_once()
+        self.assertEqual(result["pushed"], 1)
+        self.assertEqual(result["pulled"], 0)
+
+        entries = requests.get(
+            f"{self.center.url}/folder_sync/manifest/{self.folder_id}",
+            headers={"key": KEY}, timeout=5,
+        ).json()
+        self.assertIn("local.txt", [e["path"] for e in entries["entries"]])
+
+        # 远端新增文件不应被仅上传引擎拉回本地
+        store = flask_app.get_folder_sync_store()
+        store.put_blob(self.folder_id, _sha(b"remote"), __import__("io").BytesIO(b"remote"))
+        store.commit(self.folder_id, "PC-B", 0, [{
+            "op": "put", "path": "remote.txt", "sha256": _sha(b"remote"),
+            "size": 6, "mtime_ns": 1,
+        }])
+        result = engine.sync_once()
+        self.assertEqual(result["pulled"], 0)
+        self.assertFalse((self.dir_a / "remote.txt").exists())
+
+    def test_download_only_ignores_local_changes(self):
+        store = flask_app.get_folder_sync_store()
+        store.put_blob(self.folder_id, _sha(b"remote"), __import__("io").BytesIO(b"remote"))
+        store.commit(self.folder_id, "PC-B", 0, [{
+            "op": "put", "path": "remote.txt", "sha256": _sha(b"remote"),
+            "size": 6, "mtime_ns": 1,
+        }])
+        entry = {
+            "folder_id": self.folder_id,
+            "name": "项目资料",
+            "path": str(self.dir_a),
+            "enabled": True,
+            "sync_deletes": False,
+            "direction": "download",
+            "interval_seconds": 15,
+        }
+        engine = FolderSyncEngine(
+            self.root / "client_a", "127.0.0.1", self.center.port, KEY, "PC-A",
+            entry, base_url=self.center.url,
+        )
+        self._write(self.dir_a, "local.txt", b"local")
+        result = engine.sync_once()
+        self.assertEqual(result["pushed"], 0)
+        self.assertEqual(result["pulled"], 1)
+        self.assertEqual((self.dir_a / "remote.txt").read_bytes(), b"remote")
+        manifest = requests.get(
+            f"{self.center.url}/folder_sync/manifest/{self.folder_id}",
+            headers={"key": KEY}, timeout=5,
+        ).json()
+        paths = [e["path"] for e in manifest["entries"]]
+        self.assertNotIn("local.txt", paths)
+
+
 class FolderSyncServiceTest(unittest.TestCase):
     def test_service_runs_initial_sync_and_writes_status(self):
         tmp = tempfile.TemporaryDirectory()

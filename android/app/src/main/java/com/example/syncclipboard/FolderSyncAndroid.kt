@@ -1,0 +1,563 @@
+package com.example.syncclipboard
+
+import android.content.Context
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class AndroidFolderEntry(
+    val folderId: String,
+    val name: String,
+    val treeUri: String,
+    val enabled: Boolean = true,
+    val syncDeletes: Boolean = false,
+    val direction: String = "both",
+) {
+    val directionLabel: String
+        get() = when (direction) {
+            "upload" -> "仅上传"
+            "download" -> "仅下载"
+            else -> "双向"
+        }
+}
+
+object AndroidFolderStore {
+    private const val PREFS = "syncclipboard_folder_sync"
+    private const val KEY_ENTRIES = "entries"
+
+    fun load(context: Context): List<AndroidFolderEntry> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_ENTRIES, "[]").orEmpty()
+        val result = mutableListOf<AndroidFolderEntry>()
+        runCatching {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val id = item.optString("folder_id")
+                val tree = item.optString("tree_uri")
+                if (id.isBlank() || tree.isBlank()) continue
+                result += AndroidFolderEntry(
+                    folderId = id,
+                    name = item.optString("name").ifBlank { id },
+                    treeUri = tree,
+                    enabled = item.optBoolean("enabled", true),
+                    syncDeletes = item.optBoolean("sync_deletes", false),
+                    direction = item.optString("direction", "both").let {
+                        if (it in listOf("both", "upload", "download")) it else "both"
+                    },
+                )
+            }
+        }
+        return result
+    }
+
+    fun save(context: Context, entries: List<AndroidFolderEntry>) {
+        val array = JSONArray()
+        entries.forEach { entry ->
+            array.put(
+                JSONObject()
+                    .put("folder_id", entry.folderId)
+                    .put("name", entry.name)
+                    .put("tree_uri", entry.treeUri)
+                    .put("enabled", entry.enabled)
+                    .put("sync_deletes", entry.syncDeletes)
+                    .put("direction", entry.direction)
+            )
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ENTRIES, array.toString())
+            .apply()
+    }
+}
+
+/** 安卓 SAF 持续文件夹同步（基础双向 / 仅上传 / 仅下载）。 */
+class AndroidFolderSyncManager(
+    private val context: Context,
+    private val clientProvider: () -> ProtocolClient?,
+    private val log: (String, Boolean) -> Unit,
+) {
+    private val statePrefs =
+        context.getSharedPreferences("syncclipboard_folder_sync_state", Context.MODE_PRIVATE)
+    private val resolver get() = context.contentResolver
+
+    private data class LocalFile(
+        val rel: String,
+        val doc: DocumentFile,
+        val size: Long,
+        val mtimeNs: Long,
+        val sha: String,
+    )
+
+    private data class Push(
+        val path: String,
+        val sha: String,
+        val size: Long,
+        val mtimeNs: Long,
+        val doc: DocumentFile,
+    )
+
+    private data class Pull(
+        val path: String,
+        val sha: String,
+        val mtimeNs: Long,
+    )
+
+    fun createFolder(name: String, treeUri: String): AndroidFolderEntry? {
+        val client = clientProvider() ?: return null
+        val ids = AndroidFolderStore.load(context).map { it.folderId }.toSet()
+        val folderId = client.createSyncFolder(name.ifBlank { "手机同步目录" })
+        if (folderId in ids) return null
+        val entry = AndroidFolderEntry(
+            folderId = folderId,
+            name = name.ifBlank { "手机同步目录" },
+            treeUri = treeUri,
+        )
+        AndroidFolderStore.save(context, AndroidFolderStore.load(context) + entry)
+        log("已创建同步目录：$folderId", false)
+        return entry
+    }
+
+    fun joinFolder(folderId: String, treeUri: String): AndroidFolderEntry? {
+        val client = clientProvider() ?: return null
+        val entries = AndroidFolderStore.load(context)
+        if (entries.any { it.folderId == folderId }) return null
+        val manifest = client.folderManifest(folderId)
+        if (manifest.optString("status") != "ok") {
+            throw IOException(manifest.optString("message", "同步目录不存在"))
+        }
+        val name = manifest.optString("name").ifBlank { folderId }
+        val entry = AndroidFolderEntry(folderId = folderId, name = name, treeUri = treeUri)
+        AndroidFolderStore.save(context, entries + entry)
+        log("已加入同步目录：$name（$folderId）", false)
+        return entry
+    }
+
+    fun syncAll() {
+        val client = clientProvider() ?: return
+        for (entry in AndroidFolderStore.load(context)) {
+            if (!entry.enabled) continue
+            runCatching { syncOne(client, entry) }
+                .onFailure { log("同步目录 ${entry.name} 失败：${it.message}", false) }
+        }
+    }
+
+    private fun syncOne(client: ProtocolClient, entry: AndroidFolderEntry) {
+        val root = DocumentFile.fromTreeUri(context, Uri.parse(entry.treeUri))
+        if (root == null || !root.exists() || !root.isDirectory) {
+            throw IOException("同步目录无权限或不存在，请重新选择")
+        }
+        val state = loadState(entry.folderId)
+        var revision = state.optLong("revision", 0L)
+        val scanCache = state.optJSONObject("scan") ?: JSONObject()
+
+        for (attempt in 1..3) {
+            val local = scanFolder(root, entry.folderId, scanCache)
+            val manifest = client.folderManifest(entry.folderId, null)
+            if (manifest.optString("status") != "ok") {
+                throw IOException(manifest.optString("message", "获取清单失败"))
+            }
+            val manifestRevision = manifest.optLong("revision", 0L)
+            val remoteArray = manifest.optJSONArray("entries") ?: JSONArray()
+            val remote = linkedMapOf<String, JSONObject>()
+            for (i in 0 until remoteArray.length()) {
+                val item = remoteArray.optJSONObject(i) ?: continue
+                if (item.optBoolean("deleted", false)) continue
+                val path = item.optString("path")
+                if (path.isNotBlank()) remote[path] = item
+            }
+            val baseline = state.optJSONObject("files") ?: JSONObject()
+            val plan = buildPlan(
+                root, entry, local, baseline, remote,
+                if (attempt == 1) revision else manifestRevision,
+            )
+            executePlan(client, entry, root, local, plan)
+            val changes = JSONArray()
+            plan.pushes.forEach { push ->
+                changes.put(
+                    JSONObject()
+                        .put("op", "put")
+                        .put("path", push.path)
+                        .put("sha256", push.sha)
+                        .put("size", push.size)
+                        .put("mtime_ns", push.mtimeNs)
+                )
+            }
+            plan.deletesRemote.forEach { path ->
+                changes.put(JSONObject().put("op", "delete").put("path", path))
+            }
+            var newRevision = manifestRevision
+            if (changes.length() > 0) {
+                val result = client.folderCommit(entry.folderId, manifestRevision, changes)
+                if (result.code == 409) {
+                    log("同步目录 ${entry.name} 提交冲突，正在重试", false)
+                    revision = manifestRevision
+                    continue
+                }
+                if (result.code !in 200..299) {
+                    throw IOException("提交失败 HTTP ${result.code}: ${result.body.take(160)}")
+                }
+                val json = JSONObject(result.body)
+                if (json.optString("status") != "ok") {
+                    throw IOException(json.optString("message", "提交失败"))
+                }
+                newRevision = json.optLong("revision", manifestRevision)
+            }
+            saveState(entry.folderId, newRevision, plan.newBaseline, scanCache)
+            if (plan.pushes.isNotEmpty() || plan.pulls.isNotEmpty() ||
+                plan.deletesLocal.isNotEmpty() || plan.deletesRemote.isNotEmpty()
+            ) {
+                log(
+                    "同步目录 ${entry.name}：上传 ${plan.pushes.size} / 下载 ${plan.pulls.size} / " +
+                        "删本地 ${plan.deletesLocal.size} / 删远端 ${plan.deletesRemote.size}（rev $newRevision）",
+                    false,
+                )
+            }
+            return
+        }
+        throw IOException("多次重试后仍无法提交")
+    }
+
+    private data class Plan(
+        val pushes: MutableList<Push> = mutableListOf(),
+        val pulls: MutableList<Pull> = mutableListOf(),
+        val deletesLocal: MutableList<String> = mutableListOf(),
+        val deletesRemote: MutableList<String> = mutableListOf(),
+        val newBaseline: JSONObject = JSONObject(),
+    )
+
+    private fun buildPlan(
+        root: DocumentFile,
+        entry: AndroidFolderEntry,
+        local: Map<String, LocalFile>,
+        baseline: JSONObject,
+        remote: Map<String, JSONObject>,
+        revision: Long,
+    ): Plan {
+        val plan = Plan()
+        val direction = entry.direction
+        if (direction == "upload") {
+            val uploadPaths = (local.keys + baseline.keys().asSequence().toList()).toSet().sorted()
+            for (path in uploadPaths) {
+                val lf = local[path]
+                val base = baseline.optJSONObject(path)
+                if (lf == null) {
+                    if (base != null && base.optString("state", "synced") == "synced" && entry.syncDeletes) {
+                        plan.deletesRemote.add(path)
+                    }
+                    continue
+                }
+                plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
+                if (base == null || base.optString("sha256") != lf.sha) {
+                    plan.pushes += Push(path, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                }
+            }
+            return plan
+        }
+
+        if (direction == "download") {
+            for ((path, item) in remote) {
+                val remoteSha = item.optString("sha256")
+                val remoteSize = item.optLong("size", 0L)
+                val remoteMtime = item.optLong("mtime_ns", 0L)
+                val base = baseline.optJSONObject(path)
+                val baseSha = base?.optString("sha256") ?: ""
+                val lf = local[path]
+                plan.newBaseline.put(path, meta(remoteSha, remoteSize, remoteMtime))
+                if (baseSha == remoteSha) continue
+                if (lf != null && lf.sha == remoteSha) continue
+                if (lf != null && baseSha.isNotEmpty() && lf.sha != baseSha) {
+                    // 本地改过且远端也改过：保留本地冲突副本，原路径取远端
+                    val copy = createConflictCopy(root, path, lf.doc)
+                    plan.pushes += Push(copy, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                }
+                plan.pulls += Pull(path, remoteSha, remoteMtime)
+            }
+            for (path in baseline.keys().asSequence().toList()) {
+                if (path in remote) continue
+                val base = baseline.optJSONObject(path)
+                plan.newBaseline.remove(path)
+                if (entry.syncDeletes && local.containsKey(path) && base != null) {
+                    plan.deletesLocal += path
+                }
+            }
+            return plan
+        }
+
+        val baselineKeys = baseline.keys().asSequence().toList()
+        val allPaths = (local.keys + baselineKeys + remote.keys).toSet().sorted()
+        for (path in allPaths) {
+            val lf = local[path]
+            val base = baseline.optJSONObject(path)
+            val remoteItem = remote[path]
+            val baseSha = base?.optString("sha256") ?: ""
+            val remoteSha = remoteItem?.optString("sha256") ?: ""
+            val localChanged = lf != null && (base == null || lf.sha != baseSha)
+            val remoteChanged = remoteItem != null && (base == null || remoteSha != baseSha)
+            val remoteDeleted = remoteItem == null && base != null
+            val localDeleted = lf == null && base != null
+
+            if (remoteItem != null && !localChanged && !localDeleted) {
+                if (lf != null && lf.sha == remoteSha) {
+                    plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
+                    continue
+                }
+                plan.pulls += Pull(path, remoteSha, remoteItem.optLong("mtime_ns", 0L))
+                plan.newBaseline.put(path, meta(remoteSha, remoteItem.optLong("size", 0L), remoteItem.optLong("mtime_ns", 0L)))
+                continue
+            }
+            if (remoteChanged && (localChanged || localDeleted)) {
+                val safeRemote = remoteItem
+                if (localChanged && lf != null) {
+                    if (lf.sha == remoteSha) {
+                        plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
+                    } else {
+                        val copy = createConflictCopy(root, path, lf.doc)
+                        plan.pushes += Push(copy, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                        plan.pulls += Pull(path, remoteSha, safeRemote?.optLong("mtime_ns", 0L) ?: 0L)
+                        plan.newBaseline.put(path, meta(remoteSha, safeRemote?.optLong("size", 0L) ?: 0L, safeRemote?.optLong("mtime_ns", 0L) ?: 0L))
+                        plan.newBaseline.put(copy, meta(lf.sha, lf.size, lf.mtimeNs))
+                    }
+                } else if (localDeleted) {
+                    if (entry.syncDeletes) {
+                        plan.deletesRemote.add(path)
+                        plan.newBaseline.remove(path)
+                    } else {
+                        plan.pulls += Pull(path, remoteSha, safeRemote?.optLong("mtime_ns", 0L) ?: 0L)
+                        plan.newBaseline.put(path, meta(remoteSha, safeRemote?.optLong("size", 0L) ?: 0L, safeRemote?.optLong("mtime_ns", 0L) ?: 0L))
+                    }
+                }
+                continue
+            }
+            if (localChanged && lf != null) {
+                if (entry.syncDeletes && remoteChanged) {
+                    // 远端新增了同名不同内容文件：本地保留为副本，原路径让给远端
+                    val copy = createConflictCopy(root, path, lf.doc)
+                    plan.pushes += Push(copy, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                    plan.pulls += Pull(path, remoteSha, remoteItem?.optLong("mtime_ns", 0L) ?: 0L)
+                    plan.newBaseline.put(path, meta(remoteSha, remoteItem?.optLong("size", 0L) ?: 0L, remoteItem?.optLong("mtime_ns", 0L) ?: 0L))
+                    plan.newBaseline.put(copy, meta(lf.sha, lf.size, lf.mtimeNs))
+                } else if (remoteChanged && remoteItem != null) {
+                    // 远端已有不同内容：覆盖为本地（简化）
+                    plan.pushes += Push(path, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                    plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
+                } else {
+                    plan.pushes += Push(path, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                    plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
+                }
+                continue
+            }
+            if (remoteDeleted) {
+                if (entry.syncDeletes && localDeleted) {
+                    plan.newBaseline.remove(path)
+                } else if (localDeleted && !entry.syncDeletes) {
+                    plan.newBaseline.put(path, meta(baseSha, base?.optLong("size", 0L) ?: 0L, base?.optLong("mtime_ns", 0L) ?: 0L, "local_absent"))
+                } else if (!localDeleted && remoteDeleted) {
+                    // 本地有文件、远端删除且本地相对基线未变化：把本地重新上传
+                    if (lf != null) {
+                        plan.pushes += Push(path, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                        plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
+                    }
+                }
+                continue
+            }
+            if (localDeleted) {
+                if (entry.syncDeletes) {
+                    plan.deletesRemote.add(path)
+                    plan.newBaseline.remove(path)
+                } else if (base != null) {
+                    plan.newBaseline.put(path, meta(baseSha, base.optLong("size", 0L) ?: 0L, base.optLong("mtime_ns", 0L) ?: 0L, "local_absent"))
+                }
+            }
+        }
+        return plan
+    }
+
+    private fun executePlan(
+        client: ProtocolClient,
+        entry: AndroidFolderEntry,
+        root: DocumentFile,
+        local: Map<String, LocalFile>,
+        plan: Plan,
+    ) {
+        for (pull in plan.pulls) {
+            pullFile(client, entry, root, pull)
+        }
+        for (path in plan.deletesLocal) {
+            local[path]?.doc?.delete()
+        }
+        for (push in plan.pushes) {
+            client.putFolderBlob(entry.folderId, push.sha, push.size) {
+                resolver.openInputStream(push.doc.uri)
+                    ?: throw IOException("无法读取本地文件：${push.path}")
+            }
+        }
+    }
+
+    private fun pullFile(
+        client: ProtocolClient,
+        entry: AndroidFolderEntry,
+        root: DocumentFile,
+        pull: Pull,
+    ) {
+        val parts = pull.path.split("/")
+        var parent = root
+        for (index in 0 until parts.size - 1) {
+            val dirName = parts[index]
+            parent = parent.findFile(dirName) ?: parent.createDirectory(dirName)
+                ?: throw IOException("无法创建目录：$dirName")
+        }
+        val fileName = parts.last()
+        var target = parent.findFile(fileName)
+        val existing = target
+        if (existing != null && !existing.isFile) {
+            runCatching { existing.delete() }
+            target = null
+        }
+        if (target == null) {
+            target = parent.createFile("application/octet-stream", fileName)
+                ?: throw IOException("无法创建文件：${pull.path}")
+        }
+        val writable = target ?: throw IOException("无法创建文件：${pull.path}")
+        try {
+            resolver.openOutputStream(writable.uri, "wt")?.use { output ->
+                client.downloadFolderBlob(entry.folderId, pull.sha, output)
+            } ?: throw IOException("无法写入文件：${pull.path}")
+        } catch (first: Exception) {
+            runCatching { writable.delete() }
+            val fresh = parent.createFile("application/octet-stream", fileName)
+                ?: throw IOException("无法重建文件：${pull.path}")
+            resolver.openOutputStream(fresh.uri, "wt")?.use { output ->
+                client.downloadFolderBlob(entry.folderId, pull.sha, output)
+            } ?: throw first
+        }
+    }
+
+    private fun createConflictCopy(root: DocumentFile, rel: String, source: DocumentFile): String {
+        val parts = rel.split("/")
+        val fileName = parts.last()
+        val directory = parts.dropLast(1)
+        var parent = root
+        for (dirName in directory) {
+            parent = parent.findFile(dirName) ?: parent.createDirectory(dirName)
+                ?: throw IOException("无法创建目录：$dirName")
+        }
+        val dot = fileName.lastIndexOf('.')
+        val stem = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+        var index = 1
+        var candidate: String
+        while (true) {
+            val suffix = if (index == 1) "" else " ($index)"
+            val copyName = "$stem (冲突 来自 ${AppConfig.load(context).deviceName} $stamp$suffix)$ext"
+            candidate = (directory + copyName).joinToString("/")
+            if (parent.findFile(copyName) == null) {
+                val copyDoc = parent.createFile("application/octet-stream", copyName)
+                    ?: throw IOException("无法创建冲突副本：$copyName")
+                resolver.openInputStream(source.uri)?.use { input ->
+                    resolver.openOutputStream(copyDoc.uri, "wt")?.use { output ->
+                        input.copyTo(output)
+                    }
+                } ?: throw IOException("无法读取冲突源文件：$rel")
+                return candidate
+            }
+            index += 1
+        }
+    }
+
+    private fun scanFolder(
+        root: DocumentFile,
+        folderId: String,
+        scanCache: JSONObject,
+    ): Map<String, LocalFile> {
+        val result = linkedMapOf<String, LocalFile>()
+        val newCache = JSONObject()
+        fun walk(dir: DocumentFile, prefix: String) {
+            val children = dir.listFiles()
+            for (child in children) {
+                val name = child.name ?: continue
+                if (name.startsWith(".syncclipboard-")) continue
+                val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                if (child.isDirectory) {
+                    walk(child, rel)
+                } else if (child.isFile) {
+                    val size = child.length()
+                    val mtimeNs = child.lastModified() * 1_000_000L
+                    val cached = scanCache.optJSONObject(rel)
+                    val sha = if (
+                        cached != null &&
+                        cached.optLong("size") == size &&
+                        cached.optLong("mtime_ns") == mtimeNs &&
+                        cached.optString("sha256").isNotBlank()
+                    ) {
+                        cached.optString("sha256")
+                    } else {
+                        sha256Of(child)
+                    }
+                    result[rel] = LocalFile(rel, child, size, mtimeNs, sha)
+                    newCache.put(
+                        rel,
+                        JSONObject()
+                            .put("sha256", sha)
+                            .put("size", size)
+                            .put("mtime_ns", mtimeNs)
+                    )
+                }
+            }
+        }
+        walk(root, "")
+        scanCache.keys().asSequence().toList().forEach { key ->
+            if (!newCache.has(key)) scanCache.remove(key)
+        }
+        scanCache.keys().asSequence().toList().forEach { key ->
+            newCache.put(key, scanCache.getJSONObject(key))
+        }
+        return result
+    }
+
+    private fun sha256Of(doc: DocumentFile): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        resolver.openInputStream(doc.uri)?.use { input ->
+            val buffer = ByteArray(1024 * 512)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        } ?: throw IOException("无法读取文件：${doc.name}")
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun meta(sha: String, size: Long, mtimeNs: Long, state: String = "synced"): JSONObject =
+        JSONObject()
+            .put("sha256", sha)
+            .put("size", size)
+            .put("mtime_ns", mtimeNs)
+            .put("state", state)
+
+    private fun loadState(folderId: String): JSONObject {
+        val raw = statePrefs.getString("state_$folderId", "").orEmpty()
+        if (raw.isBlank()) return JSONObject()
+        return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+    }
+
+    private fun saveState(
+        folderId: String,
+        revision: Long,
+        baseline: JSONObject,
+        scanCache: JSONObject,
+    ) {
+        val payload = JSONObject()
+            .put("revision", revision)
+            .put("files", baseline)
+            .put("scan", scanCache)
+        statePrefs.edit().putString("state_$folderId", payload.toString()).apply()
+    }
+}

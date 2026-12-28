@@ -587,6 +587,13 @@ class Backend(QObject):
             row["pushed"] = int(status.get("pushed") or 0)
             row["pulled"] = int(status.get("pulled") or 0)
             row["conflicts"] = int(status.get("conflicts") or 0)
+            direction = str(row.get("direction") or "both")
+            if direction not in ("both", "upload", "download"):
+                direction = "both"
+            row["direction"] = direction
+            row["directionLabel"] = {
+                "both": "双向", "upload": "仅上传", "download": "仅下载"
+            }.get(direction, "双向")
             view.append(row)
         return view
 
@@ -1928,6 +1935,7 @@ class Backend(QObject):
             "path": folder_path,
             "enabled": True,
             "sync_deletes": False,
+            "direction": "both",
             "interval_seconds": interval,
         })
         return self._apply_synced_folders(
@@ -1982,6 +1990,7 @@ class Backend(QObject):
             "path": folder_path,
             "enabled": True,
             "sync_deletes": False,
+            "direction": "both",
             "interval_seconds": interval,
         })
         return self._apply_synced_folders(updated, f"已加入同步目录「{name}」")
@@ -2027,6 +2036,27 @@ class Backend(QObject):
             return False
         return self._apply_synced_folders(
             updated, "删除传播已开启" if enabled else "删除不传播"
+        )
+
+    @Slot(str, str, result=bool)
+    def set_folder_sync_direction(self, folder_id, direction):
+        folder_id = str(folder_id or "").strip()
+        direction = str(direction or "").strip().lower()
+        if direction not in ("both", "upload", "download"):
+            return False
+        updated = []
+        found = False
+        for item in self._synced_folders:
+            row = dict(item)
+            if row.get("folder_id") == folder_id:
+                row["direction"] = direction
+                found = True
+            updated.append(row)
+        if not found:
+            return False
+        labels = {"both": "双向同步", "upload": "仅上传", "download": "仅下载"}
+        return self._apply_synced_folders(
+            updated, f"同步方向已设为{labels[direction]}"
         )
 
     @Slot(str, result=bool)

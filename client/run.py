@@ -211,6 +211,7 @@ def main():
             getattr(config_manager, "folder_sync_max_file_mb", 2048)
         ) * 1024 * 1024,
     )
+    file_server.set_folder_sync_wake_handler(folder_sync_service.wake_folder)
     if synced_folders:
         folder_sync_service.start()
         logger.info("持续文件夹同步已启动: %s 个目录", len(synced_folders))

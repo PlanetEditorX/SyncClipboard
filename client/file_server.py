@@ -105,6 +105,7 @@ class FileServer:
         self._exhausted_stop = threading.Event()
         self._exhausted_thread = None
         self._remote_text_handler = None
+        self._folder_sync_wake_handler = None
         # 下载中断时用来「重新登记共享」的回调（由 SyncClient 注入）。
         # 服务端的文件记录在 /request_file 返回前就清空了，而这里会为断点
         # 续传保留共享；不重新登记的话，接收端再拉一次只会走文本分支。
@@ -287,6 +288,18 @@ class FileServer:
                 "stopped": stopped,
                 "message": "已停止传输并取消共享" if stopped else "已取消共享",
             })
+
+        @self.app.route("/folder_sync/wake", methods=["POST"])
+        def folder_sync_wake():
+            data = request.get_json(silent=True) or {}
+            folder_id = str(data.get("folder_id") or "").strip()
+            woken = False
+            if self._folder_sync_wake_handler is not None:
+                try:
+                    woken = bool(self._folder_sync_wake_handler(folder_id))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("触发文件夹同步唤醒失败: %s", exc)
+            return jsonify({"status": "ok", "woken": woken})
 
         @self.app.route("/downloads/clear", methods=["POST"])
         def clear_download_records():
@@ -1204,6 +1217,10 @@ class FileServer:
     def set_reannounce_handler(self, handler):
         """注入「共享需要重新登记」回调（下载中断时调用）。"""
         self._reannounce_handler = handler
+
+    def set_folder_sync_wake_handler(self, handler):
+        """注入持续目录同步唤醒回调（服务端 commit 后调用）。"""
+        self._folder_sync_wake_handler = handler
 
     def share_entries(self):
         """把当前仍持有的共享整理成 `/file_sync` 需要的 file_list。

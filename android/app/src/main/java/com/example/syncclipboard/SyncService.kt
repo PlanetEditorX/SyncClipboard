@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit
 class SyncService : Service(), MiniHttpServer.Listener {
     private val worker = Executors.newSingleThreadExecutor()
     private var scheduler: ScheduledExecutorService? = null
+    private var folderSyncScheduler: ScheduledExecutorService? = null
     private var server: MiniHttpServer? = null
     private var config: AppConfig? = null
     private var initialized = false
@@ -51,6 +52,26 @@ class SyncService : Service(), MiniHttpServer.Listener {
             configProvider = { config },
             isScreenOffIdle = { screenOffIdle },
             onClipboardText = { text, reason -> worker.execute { sendText(text, reason) } },
+            log = { message, isDebug -> AppState.log(this, message, isDebug) },
+        )
+    }
+
+    private val fileTransfer by lazy {
+        FileTransferManager(
+            context = this,
+            clientProvider = { client() },
+            isScreenOffIdle = { screenOffIdle },
+            log = { message, isDebug -> AppState.log(this, message, isDebug) },
+            onUploadResult = { target, success, total ->
+                NotificationHelper.showUploadResult(this, target, success, total)
+            },
+        )
+    }
+
+    private val folderSyncManager by lazy {
+        AndroidFolderSyncManager(
+            context = this,
+            clientProvider = { client() },
             log = { message, isDebug -> AppState.log(this, message, isDebug) },
         )
     }
@@ -99,15 +120,25 @@ class SyncService : Service(), MiniHttpServer.Listener {
                 val uris = intent.getStringArrayListExtra(EXTRA_URIS).orEmpty().map(Uri::parse)
                 val uploadUrl = intent.getStringExtra(EXTRA_UPLOAD_URL).orEmpty()
                 val uploadClient = intent.getStringExtra(EXTRA_UPLOAD_CLIENT).orEmpty()
-                if (uris.isNotEmpty()) worker.execute { uploadUris(uris, uploadUrl, uploadClient) }
+                if (uris.isNotEmpty()) worker.execute { fileTransfer.uploadUris(uris, uploadUrl, uploadClient) }
             }
             ACTION_UPLOAD_FILES -> {
                 val files = intent.getStringArrayListExtra(EXTRA_FILES).orEmpty()
                 val uploadUrl = intent.getStringExtra(EXTRA_UPLOAD_URL).orEmpty()
                 val uploadClient = intent.getStringExtra(EXTRA_UPLOAD_CLIENT).orEmpty()
-                if (files.isNotEmpty()) worker.execute { uploadFiles(files, uploadUrl, uploadClient) }
+                if (files.isNotEmpty()) worker.execute { fileTransfer.uploadFiles(files, uploadUrl, uploadClient) }
             }
-            ACTION_DOWNLOAD_PENDING -> worker.execute { downloadPendingFiles() }
+            ACTION_DOWNLOAD_PENDING -> worker.execute { fileTransfer.downloadPending() }
+            ACTION_SYNC_FOLDERS -> {
+                if (screenOffIdle) {
+                    AppState.log(this, "文件夹同步已跳过：当前处于息屏省电模式")
+                } else {
+                    Thread({
+                        runCatching { folderSyncManager.syncAll() }
+                            .onFailure { AppState.log(this, "文件夹同步失败：${it.message}") }
+                    }, "folder-sync-now").start()
+                }
+            }
             ACTION_SYNC_CLIPBOARD -> {
                 if (Build.VERSION.SDK_INT >= 29 && Settings.canDrawOverlays(this)) {
                     clipboardSync.trySyncWithOverlay()
@@ -163,6 +194,14 @@ class SyncService : Service(), MiniHttpServer.Listener {
         if (!initialized || screenOffIdle) return
         val loaded = config ?: return
         clipboardSync.start()
+        val accessibilityOn = isAccessibilityServiceEnabled(this)
+        val overlayOn = Build.VERSION.SDK_INT < 29 || Settings.canDrawOverlays(this)
+        AppState.log(
+            this,
+            "权限状态：无障碍=${if (accessibilityOn) "已开启" else "未开启"}，" +
+                "悬浮窗=${if (overlayOn) "已开启" else "未开启"}" +
+                if (!accessibilityOn) "（后台复制检测需要开启无障碍权限）" else "",
+        )
         startLocalServer(loaded.localPort)
         if (loaded.keepAwake) acquireLocks()
     }
@@ -286,99 +325,7 @@ class SyncService : Service(), MiniHttpServer.Listener {
             .onFailure { AppState.log(this, "${reason}失败：${it.message}") }
     }
 
-    private fun uploadUris(uris: List<Uri>, uploadUrl: String, uploadClient: String) {
-        if (screenOffIdle) {
-            AppState.log(this, "文件发送已跳过：当前处于息屏省电模式")
-            return
-        }
-        if (uploadUrl.isBlank()) {
-            AppState.log(this, "文件上传已取消：没有选择目标客户端")
-            return
-        }
-        val client = client() ?: return
-        val target = uploadClient.ifBlank { uploadUrl }
-        var successCount = 0
-        uris.forEachIndexed { index, uri ->
-            runCatching { client.upload(uri, uploadUrl, target) }
-                .onSuccess {
-                    successCount += 1
-                    AppState.log(this, "文件 ${index + 1}/${uris.size} 已发送到 $target")
-                }
-                .onFailure { AppState.log(this, "文件 ${index + 1}/${uris.size} 上传失败：${it.message}") }
-        }
-        NotificationHelper.showUploadResult(this, target, successCount, uris.size)
-    }
 
-    private fun uploadFiles(paths: List<String>, uploadUrl: String, uploadClient: String) {
-        if (screenOffIdle) {
-            AppState.log(this, "分享文件已跳过：当前处于息屏省电模式")
-            paths.forEach { runCatching { java.io.File(it).delete() } }
-            return
-        }
-        if (uploadUrl.isBlank()) {
-            AppState.log(this, "分享文件上传已取消：没有选择目标客户端")
-            paths.forEach { runCatching { java.io.File(it).delete() } }
-            return
-        }
-        val client = client() ?: run {
-            paths.forEach { runCatching { java.io.File(it).delete() } }
-            return
-        }
-        val target = uploadClient.ifBlank { uploadUrl }
-        var successCount = 0
-        paths.forEachIndexed { index, path ->
-            val file = java.io.File(path)
-            runCatching { client.upload(file, uploadUrl, target) }
-                .onSuccess {
-                    successCount += 1
-                    AppState.log(this, "分享文件 ${index + 1}/${paths.size} 已发送到 $target")
-                }
-                .onFailure { AppState.log(this, "分享文件 ${index + 1}/${paths.size} 上传失败：${it.message}") }
-            runCatching { file.delete() }
-        }
-        NotificationHelper.showUploadResult(this, target, successCount, paths.size)
-    }
-
-    private fun downloadPendingFiles() {
-        if (screenOffIdle) {
-            AppState.log(this, "文件下载已跳过：当前处于息屏省电模式")
-            return
-        }
-        NotificationHelper.cancelFile(this)
-        val client = client() ?: return
-        val directFiles = PendingDownloads.load(this)
-        val files = if (directFiles.isNotEmpty()) {
-            directFiles
-        } else {
-            runCatching { client.requestFiles() }
-                .onFailure { AppState.log(this, "获取文件列表失败：${it.message}") }
-                .getOrDefault(emptyList())
-        }
-        if (files.isEmpty()) {
-            AppState.log(this, "服务器没有待下载文件")
-            return
-        }
-        val failed = mutableListOf<ProtocolClient.RemoteFile>()
-        files.forEach { file ->
-            runCatching { client.download(file) }
-                .onSuccess { uri ->
-                    AppState.log(this, "已下载：${file.filename}")
-                    NotificationHelper.showDownloadComplete(this, file.filename, uri)
-                }
-                .onFailure {
-                    // /request_file 是一次性消费：服务端在返回前已清空记录，
-                    // 失败不回写就永久丢失。写回待办表，下次轮询再取。
-                    failed.add(file)
-                    AppState.log(this, "下载 ${file.filename} 失败：${it.message}，已留待重试")
-                }
-        }
-        if (failed.isEmpty()) {
-            PendingDownloads.clear(this)
-        } else {
-            PendingDownloads.replace(this, failed)
-            AppState.log(this, "${failed.size} 个文件下载失败，已保留重试队列")
-        }
-    }
 
     override fun onTextUpdate(payload: JSONObject) {
         worker.execute {
@@ -404,69 +351,14 @@ class SyncService : Service(), MiniHttpServer.Listener {
 
     override fun onFileUpdate(payload: Any) {
         worker.execute {
-            if (screenOffIdle) return@execute
-            val filenames = extractFileNames(payload)
-            val logText = if (filenames.isEmpty()) "未知文件" else filenames.joinToString("、")
-            AppState.log(this, "收到服务器文件通知: $logText")
-            if (config?.autoDownload == true) downloadPendingFiles()
-            else NotificationHelper.showFileAvailable(this, filenames)
+            fileTransfer.handleFileUpdate(payload, config?.autoDownload == true)
         }
     }
 
     override fun onDirectFile(file: ProtocolClient.RemoteFile) {
         worker.execute {
-            if (screenOffIdle) return@execute
-            PendingDownloads.append(this, file)
-            AppState.log(this, "收到中转文件：${file.filename}")
-            if (config?.autoDownload == true) downloadPendingFiles()
-            else {
-                val pendingNames = PendingDownloads.load(this).map { it.filename }
-                NotificationHelper.showFileAvailable(this, pendingNames)
-            }
+            fileTransfer.handleDirectFile(file, config?.autoDownload == true)
         }
-    }
-
-    private fun extractFileNames(payload: Any?): List<String> {
-        val names = linkedSetOf<String>()
-
-        fun addString(value: String) {
-            val clean = value.trim()
-            if (clean.isBlank() || clean.contains("://") || clean.length > 255) return
-            names += clean
-        }
-
-        fun visit(value: Any?) {
-            when (value) {
-                null, JSONObject.NULL -> Unit
-                is JSONArray -> {
-                    for (index in 0 until value.length()) visit(value.opt(index))
-                }
-                is JSONObject -> {
-                    val direct = value.optString("filename").ifBlank {
-                        value.optString("file_name").ifBlank { value.optString("name") }
-                    }
-                    if (direct.isNotBlank()) addString(direct)
-                    listOf("files", "items", "latest_global").forEach { key ->
-                        if (value.has(key)) visit(value.opt(key))
-                    }
-                    val content = value.opt("content")
-                    if (direct.isBlank() || content is JSONArray || content is JSONObject) visit(content)
-                }
-                is Iterable<*> -> value.forEach { visit(it) }
-                is Array<*> -> value.forEach { visit(it) }
-                is String -> {
-                    val text = value.trim()
-                    when {
-                        text.startsWith("[") -> runCatching { visit(JSONArray(text)) }.onFailure { addString(text) }
-                        text.startsWith("{") -> runCatching { visit(JSONObject(text)) }.onFailure { addString(text) }
-                        else -> addString(text)
-                    }
-                }
-            }
-        }
-
-        visit(payload)
-        return names.toList()
     }
 
     override fun onServerLog(message: String, isDebug: Boolean) {
@@ -484,11 +376,29 @@ class SyncService : Service(), MiniHttpServer.Listener {
                 timer.scheduleAtFixedRate({ registerDevice() }, 12, 12, TimeUnit.HOURS)
             }
         }
+        if (
+            folderSyncScheduler?.isShutdown != false &&
+            AndroidFolderStore.load(this).any { it.enabled }
+        ) {
+            folderSyncScheduler = Executors.newSingleThreadScheduledExecutor().also { timer ->
+                timer.scheduleWithFixedDelay(
+                    {
+                        runCatching { folderSyncManager.syncAll() }
+                            .onFailure { AppState.log(this, "文件夹同步失败：${it.message}") }
+                    },
+                    4,
+                    15,
+                    TimeUnit.SECONDS,
+                )
+            }
+        }
     }
 
     private fun stopBackgroundTriggers() {
         scheduler?.shutdownNow()
         scheduler = null
+        folderSyncScheduler?.shutdownNow()
+        folderSyncScheduler = null
         unregisterNetworkCallback()
     }
 
@@ -568,6 +478,7 @@ class SyncService : Service(), MiniHttpServer.Listener {
         const val ACTION_UPLOAD_URIS = "com.example.syncclipboard.UPLOAD_URIS"
         const val ACTION_UPLOAD_FILES = "com.example.syncclipboard.UPLOAD_FILES"
         const val ACTION_DOWNLOAD_PENDING = "com.example.syncclipboard.DOWNLOAD_PENDING"
+        const val ACTION_SYNC_FOLDERS = "com.example.syncclipboard.SYNC_FOLDERS"
         const val ACTION_SYNC_CLIPBOARD = "com.example.syncclipboard.SYNC_CLIPBOARD"
         const val EXTRA_TEXT = "text"
         const val EXTRA_REASON = "reason"

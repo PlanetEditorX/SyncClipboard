@@ -80,7 +80,16 @@ class MainActivity : AppCompatActivity() {
     private var logText by mutableStateOf("")
     private var showOnboarding by mutableStateOf(false)
     private var permissionVersion by mutableStateOf(0)
+    private var folderSyncEntries by mutableStateOf<List<AndroidFolderEntry>>(emptyList())
+    private var pendingFolderSyncTreeAction: ((String) -> Unit)? = null
     private val networkExecutor = Executors.newSingleThreadExecutor()
+    private val androidFolderSync by lazy {
+        AndroidFolderSyncManager(
+            context = this,
+            clientProvider = { ProtocolClient(this, AppConfig.load(this)) },
+            log = { message, isDebug -> AppState.log(this, message, isDebug) },
+        )
+    }
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) = refreshState()
@@ -92,6 +101,17 @@ class MainActivity : AppCompatActivity() {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
                 selectedTreeUri = uri.toString()
+            }
+        }
+
+    private val folderSyncTreePicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            val action = pendingFolderSyncTreeAction
+            pendingFolderSyncTreeAction = null
+            if (uri != null && action != null) {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+                action(uri.toString())
             }
         }
 
@@ -169,6 +189,7 @@ class MainActivity : AppCompatActivity() {
         configState = loadedConfig
         selectedTreeUri = loadedConfig.downloadTreeUri
         showOnboarding = !loadedConfig.onboardingCompleted
+        folderSyncEntries = AndroidFolderStore.load(this)
         handlePairUri(intent?.data)
         refreshState()
 
@@ -261,6 +282,16 @@ class MainActivity : AppCompatActivity() {
                             onOpenOverlay = openOverlaySettings,
                             onOpenBatterySettings = openBatterySettings,
                             onOpenGuide = { showOnboarding = true },
+                            folderSyncEntries = folderSyncEntries,
+                            onCreateFolderSync = ::createFolderSync,
+                            onJoinFolderSync = ::joinFolderSync,
+                            onToggleFolderSyncEntry = ::toggleFolderSyncEntry,
+                            onCycleFolderSyncDirection = ::cycleFolderSyncDirection,
+                            onRemoveFolderSyncEntry = ::removeFolderSyncEntry,
+                            onSyncFoldersNow = {
+                                SyncService.startAction(this, SyncService.ACTION_SYNC_FOLDERS)
+                                toast("正在同步持续目录")
+                            },
                             onDebugModeChanged = ::setDebugMode,
                             onClearLogs = { AppState.clearLogs(this) },
                         )
@@ -385,6 +416,90 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createFolderSync(name: String) {
+        pendingFolderSyncTreeAction = { treeUri ->
+            networkExecutor.execute {
+                val result = runCatching { androidFolderSync.createFolder(name, treeUri) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    result.onSuccess { entry ->
+                        if (entry == null) {
+                            toast("创建同步目录失败或已存在")
+                        } else {
+                            toast("已创建同步目录：${entry.folderId}")
+                            folderSyncEntries = AndroidFolderStore.load(this)
+                            SyncService.startAction(this, SyncService.ACTION_SYNC_FOLDERS)
+                        }
+                    }.onFailure {
+                        toast("创建同步目录失败：${it.message}")
+                    }
+                }
+            }
+        }
+        folderSyncTreePicker.launch(null)
+    }
+
+    private fun joinFolderSync(folderId: String) {
+        val cleaned = folderId.trim()
+        if (!cleaned.startsWith("fs_")) {
+            toast("请输入有效的同步目录 ID（fs_…）")
+            return
+        }
+        pendingFolderSyncTreeAction = { treeUri ->
+            networkExecutor.execute {
+                val result = runCatching { androidFolderSync.joinFolder(cleaned, treeUri) }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    result.onSuccess { entry ->
+                        if (entry == null) {
+                            toast("该同步目录已加入或服务端无此目录")
+                        } else {
+                            toast("已加入同步目录：${entry.name}")
+                            folderSyncEntries = AndroidFolderStore.load(this)
+                            SyncService.startAction(this, SyncService.ACTION_SYNC_FOLDERS)
+                        }
+                    }.onFailure {
+                        toast("加入同步目录失败：${it.message}")
+                    }
+                }
+            }
+        }
+        folderSyncTreePicker.launch(null)
+    }
+
+    private fun toggleFolderSyncEntry(folderId: String, enabled: Boolean) {
+        val updated = folderSyncEntries.map {
+            if (it.folderId == folderId) it.copy(enabled = enabled) else it
+        }
+        AndroidFolderStore.save(this, updated)
+        folderSyncEntries = updated
+        if (enabled) SyncService.startAction(this, SyncService.ACTION_SYNC_FOLDERS)
+    }
+
+    private fun cycleFolderSyncDirection(folderId: String) {
+        val updated = folderSyncEntries.map { entry ->
+            if (entry.folderId != folderId) entry
+            else {
+                val next = when (entry.direction) {
+                    "both" -> "upload"
+                    "upload" -> "download"
+                    else -> "both"
+                }
+                entry.copy(direction = next)
+            }
+        }
+        AndroidFolderStore.save(this, updated)
+        folderSyncEntries = updated
+        SyncService.startAction(this, SyncService.ACTION_SYNC_FOLDERS)
+    }
+
+    private fun removeFolderSyncEntry(folderId: String) {
+        val updated = folderSyncEntries.filterNot { it.folderId == folderId }
+        AndroidFolderStore.save(this, updated)
+        folderSyncEntries = updated
+        toast("已移除同步目录（本地文件保留）")
+    }
+
     private fun refreshState() {
         running = AppState.isRunning(this)
         runningDetail = AppState.detail(this)
@@ -444,6 +559,13 @@ private fun SyncClipboardScreen(
     onOpenOverlay: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onOpenGuide: () -> Unit,
+    folderSyncEntries: List<AndroidFolderEntry>,
+    onCreateFolderSync: (String) -> Unit,
+    onJoinFolderSync: (String) -> Unit,
+    onToggleFolderSyncEntry: (String, Boolean) -> Unit,
+    onCycleFolderSyncDirection: (String) -> Unit,
+    onRemoveFolderSyncEntry: (String) -> Unit,
+    onSyncFoldersNow: () -> Unit,
     onDebugModeChanged: (Boolean) -> Unit,
     onClearLogs: () -> Unit,
 ) {
@@ -651,6 +773,96 @@ private fun SyncClipboardScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("选择并发送文件")
+            }
+        }
+
+        SectionCard(
+            title = "持续同步目录（SAF）",
+            subtitle = "手机通过所选目录参与电脑端持续文件夹同步",
+        ) {
+            var newFolderName by rememberSaveable { mutableStateOf("") }
+            var joinFolderId by rememberSaveable { mutableStateOf("") }
+            OutlinedTextField(
+                value = newFolderName,
+                onValueChange = { newFolderName = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("目录名称（可选）") },
+            )
+            OutlinedButton(
+                onClick = { onCreateFolderSync(newFolderName) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("创建并选择目录")
+            }
+            OutlinedTextField(
+                value = joinFolderId,
+                onValueChange = { joinFolderId = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("对方的同步目录 ID（fs_…）") },
+            )
+            OutlinedButton(
+                onClick = { onJoinFolderSync(joinFolderId) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("加入并选择目录")
+            }
+            if (folderSyncEntries.isEmpty()) {
+                Text(
+                    text = "还没有手机同步目录。创建后把目录 ID 告诉另一台电脑；或输入电脑端目录 ID 并选择手机目录加入。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                folderSyncEntries.forEach { entry ->
+                    ElevatedCard(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.elevatedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "${entry.folderId} · ${entry.directionLabel} · ${if (entry.enabled) "运行中" else "已暂停"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onCycleFolderSyncDirection(entry.folderId) },
+                                ) {
+                                    Text(entry.directionLabel)
+                                }
+                                OutlinedButton(
+                                    onClick = { onToggleFolderSyncEntry(entry.folderId, !entry.enabled) },
+                                ) {
+                                    Text(if (entry.enabled) "暂停" else "启用")
+                                }
+                                OutlinedButton(
+                                    onClick = { onRemoveFolderSyncEntry(entry.folderId) },
+                                ) {
+                                    Text("移除")
+                                }
+                            }
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = onSyncFoldersNow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("立即同步全部目录")
+                }
             }
         }
 
