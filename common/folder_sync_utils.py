@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -21,6 +22,9 @@ FOLDER_SYNC_MAX_ENTRIES = 20000
 FOLDER_SYNC_MAX_FILE_BYTES = 2 * 1024 * 1024 * 1024
 FOLDER_SYNC_DEFAULT_INTERVAL = 15
 FOLDER_SYNC_TEMP_SUFFIX = ".syncclipboard.tmp"
+FOLDER_SYNC_TRASH_DIR = ".syncclipboard-trash"
+FOLDER_SYNC_TRASH_MAX_SESSIONS = 50
+FOLDER_SYNC_TRASH_MAX_AGE_SECONDS = 30 * 24 * 3600
 CONFLICT_MARKER = " (冲突 来自 "
 
 # 跟着同步走但不用同步的临时/系统文件
@@ -213,6 +217,74 @@ def copy_file_atomic(src, dst):
         except OSError:
             pass
         raise
+
+
+def trash_path(root, rel_path, now=None):
+    """生成回收站内目标路径（保留相对路径，按时间戳分会话，重名追加序号）。"""
+    normalized = normalize_rel_path(rel_path)
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    base = os.path.join(str(root), FOLDER_SYNC_TRASH_DIR, stamp)
+    candidate = join_local_path(root, f"{FOLDER_SYNC_TRASH_DIR}/{stamp}/{normalized}")
+    if not os.path.exists(candidate):
+        return candidate
+    directory, name = (
+        normalized.rsplit("/", 1) if "/" in normalized else ("", normalized)
+    )
+    stem, ext = (
+        name.rsplit(".", 1)
+        if "." in name and not name.startswith(".") else (name, "")
+    )
+    index = 2
+    while True:
+        suffix = f" ({index})"
+        probe_name = f"{stem}{suffix}.{ext}" if ext else f"{name}{suffix}"
+        probe_rel = f"{directory}/{probe_name}" if directory else probe_name
+        probe = join_local_path(
+            root, f"{FOLDER_SYNC_TRASH_DIR}/{stamp}/{probe_rel}"
+        )
+        if not os.path.exists(probe):
+            return probe
+        index += 1
+
+
+def prune_folder_trash(
+    root,
+    max_sessions=FOLDER_SYNC_TRASH_MAX_SESSIONS,
+    max_age_seconds=FOLDER_SYNC_TRASH_MAX_AGE_SECONDS,
+    now=None,
+):
+    """清理回收站中过旧/超出数量上限的会话目录，返回删除的会话数。"""
+    trash_root = os.path.join(str(root), FOLDER_SYNC_TRASH_DIR)
+    if not os.path.isdir(trash_root):
+        return 0
+    current = time.time() if now is None else float(now)
+    sessions = []
+    try:
+        names = os.listdir(trash_root)
+    except OSError:
+        return 0
+    for name in names:
+        path = os.path.join(trash_root, name)
+        if not os.path.isdir(path):
+            continue
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        sessions.append((mtime, path))
+    sessions.sort(key=lambda item: item[0], reverse=True)
+    removed = 0
+    for index, (mtime, path) in enumerate(sessions):
+        expired = current - mtime > max_age_seconds
+        overflow = index >= max(1, int(max_sessions))
+        if not expired and not overflow:
+            continue
+        try:
+            shutil.rmtree(path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def read_json_or_default(path, default):

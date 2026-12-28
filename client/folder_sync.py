@@ -29,9 +29,11 @@ from common.folder_sync_utils import (
     is_excluded_name,
     join_local_path,
     normalize_rel_path,
+    prune_folder_trash,
     read_json_or_default,
     sha256_file,
     state_root,
+    trash_path,
     write_json_atomic,
 )
 
@@ -635,6 +637,10 @@ class FolderSyncEngine:
         ignored = set()
         if not os.path.isdir(self.root_path):
             raise FolderSyncError(f"本地同步目录不存在: {self.root_path}")
+        try:
+            prune_folder_trash(self.root_path)
+        except OSError as exc:
+            logger.debug("清理同步回收站失败: %s", exc)
         cache = self._load_scan_cache()
         new_cache = {}
         for current, subdirs, names in os.walk(self.root_path, followlinks=False):
@@ -836,16 +842,26 @@ class FolderSyncEngine:
         for pull in plan["pulls"]:
             self.download_blob(pull["sha256"], pull["path"], pull["mtime_ns"])
         for path in plan["deletes_local"]:
-            target = join_local_path(self.root_path, path)
-            try:
-                os.remove(target)
-            except FileNotFoundError:
-                pass
+            self._move_to_trash(path)
         for push in plan["pushes"]:
             if push.get("skip_upload"):
                 continue
             src = join_local_path(self.root_path, push.get("local_path") or push["path"])
             self.upload_blob(push["sha256"], src)
+
+    def _move_to_trash(self, rel_path):
+        """删除传播时不直接删文件，移到同步根内 `.syncclipboard-trash/<时间戳>/`。"""
+        src = join_local_path(self.root_path, rel_path)
+        if not os.path.exists(src):
+            return
+        dst = trash_path(self.root_path, rel_path)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            os.replace(src, dst)
+        except OSError:
+            copy_file_atomic(src, dst)
+            os.remove(src)
+        logger.info("远端删除已移入回收站: %s -> %s", rel_path, dst)
 
 
 class FolderSyncService:

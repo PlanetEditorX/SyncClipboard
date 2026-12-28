@@ -390,13 +390,43 @@ class AndroidFolderSyncManager(
             pullFile(client, entry, root, pull)
         }
         for (path in plan.deletesLocal) {
-            local[path]?.doc?.delete()
+            val doc = local[path]?.doc ?: continue
+            trashLocalFile(root, doc, path)
         }
         for (push in plan.pushes) {
             client.putFolderBlob(entry.folderId, push.sha, push.size) {
                 resolver.openInputStream(push.doc.uri)
                     ?: throw IOException("无法读取本地文件：${push.path}")
             }
+        }
+    }
+
+    private fun trashLocalFile(root: DocumentFile, doc: DocumentFile, rel: String) {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+        val parts = rel.split("/")
+        val dirs = listOf(".syncclipboard-trash", stamp) + parts.dropLast(1)
+        var parent = root
+        for (dirName in dirs) {
+            parent = parent.findFile(dirName) ?: parent.createDirectory(dirName)
+                ?: throw IOException("无法创建回收站目录：$dirName")
+        }
+        val fileName = parts.last()
+        var candidate = fileName
+        var index = 2
+        while (parent.findFile(candidate) != null) {
+            candidate = "$fileName ($index)"
+            index += 1
+        }
+        val dest = parent.createFile("application/octet-stream", candidate)
+            ?: throw IOException("无法创建回收站文件：$candidate")
+        resolver.openInputStream(doc.uri)?.use { input ->
+            resolver.openOutputStream(dest.uri, "wt")?.use { output ->
+                input.copyTo(output)
+            }
+        } ?: throw IOException("无法读取待删除文件：$rel")
+        if (!doc.delete()) {
+            runCatching { dest.delete() }
+            throw IOException("无法删除已移入回收站的文件：$rel")
         }
     }
 

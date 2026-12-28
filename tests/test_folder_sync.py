@@ -22,11 +22,14 @@ from client.folder_sync import (
     unique_conflict_path,
 )
 from common.folder_sync_utils import (
+    FOLDER_SYNC_TRASH_DIR,
     FolderPathError,
     conflict_copy_path,
     is_excluded_name,
     join_local_path,
     normalize_rel_path,
+    prune_folder_trash,
+    trash_path,
 )
 from gui.config_manager import ConfigManager
 from server.api import flask_app
@@ -119,6 +122,40 @@ class PathUtilsTest(unittest.TestCase):
             "a.txt", "PC", taken, datetime(2026, 12, 28, 10, 30)
         )
         self.assertEqual(probe, "a (冲突 来自 PC 2026-12-28 1030) (2).txt")
+
+    def test_trash_path_and_collision(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        now = datetime(2026, 12, 29, 9, 5)
+        first = trash_path(root, "docs/报告.pdf", now=now)
+        self.assertEqual(
+            Path(first), Path(root) / FOLDER_SYNC_TRASH_DIR / "20261229-090500"
+            / "docs" / "报告.pdf",
+        )
+        Path(first).parent.mkdir(parents=True)
+        Path(first).write_bytes(b"1")
+        second = trash_path(root, "docs/报告.pdf", now=now)
+        self.assertEqual(Path(second).name, "报告 (2).pdf")
+
+    def test_prune_folder_trash_by_age_and_count(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        trash_root = Path(root) / FOLDER_SYNC_TRASH_DIR
+        trash_root.mkdir()
+        for name, age in (("old", 40 * 24 * 3600), ("a", 10), ("b", 20), ("c", 30)):
+            session = trash_root / name
+            session.mkdir()
+            (session / "f.txt").write_bytes(b"x")
+            stamp = time.time() - age
+            __import__("os").utime(session, (stamp, stamp))
+        removed = prune_folder_trash(
+            root, max_sessions=2, max_age_seconds=30 * 24 * 3600
+        )
+        self.assertEqual(removed, 2)
+        self.assertFalse((trash_root / "old").exists())
+        self.assertFalse((trash_root / "c").exists())
+        self.assertTrue((trash_root / "a").exists())
+        self.assertTrue((trash_root / "b").exists())
 
 
 class FolderSyncStoreTest(unittest.TestCase):
@@ -612,6 +649,40 @@ class FolderSyncIntegrationTest(unittest.TestCase):
         self.assertEqual((self.dir_a / "a.txt").stat().st_mtime_ns,
                          engine_a.load_state()["files"]["a.txt"]["mtime_ns"])
 
+
+    def test_remote_delete_moves_to_trash_and_restorable(self):
+        engine_a = self._engine(
+            "PC-A", self.dir_a, self.root / "client_a", sync_deletes=True
+        )
+        engine_b = self._engine(
+            "PC-B", self.dir_b, self.root / "client_b", sync_deletes=True
+        )
+        self._write(self.dir_a, "docs/gone.txt", b"restore me")
+        engine_a.sync_once()
+        engine_b.sync_once()
+        (self.dir_a / "docs" / "gone.txt").unlink()
+        engine_a.sync_once()
+        stats_b = engine_b.sync_once()
+        self.assertEqual(stats_b["deleted_local"], 1)
+        self.assertFalse((self.dir_b / "docs" / "gone.txt").exists())
+        trash_root = self.dir_b / FOLDER_SYNC_TRASH_DIR
+        trashed = list(trash_root.rglob("gone.txt"))
+        self.assertEqual(len(trashed), 1)
+        self.assertEqual(trashed[0].read_bytes(), b"restore me")
+
+        # 回收站被排除扫描，不会作为新文件重新上传
+        stats_b2 = engine_b.sync_once()
+        self.assertEqual(stats_b2["pushed"], 0)
+        manifest = requests.get(
+            f"{self.center.url}/folder_sync/manifest/{self.folder_id}",
+            headers={"key": KEY}, timeout=5,
+        ).json()
+        self.assertEqual([e["path"] for e in manifest["entries"]], [])
+
+        # 用户可从回收站恢复
+        restored = self.dir_b / "docs" / "gone.txt"
+        trashed[0].rename(restored)
+        self.assertEqual(restored.read_bytes(), b"restore me")
 
     def test_rename_propagates_without_blob_transfer(self):
         engine_a = self._engine(
