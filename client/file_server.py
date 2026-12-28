@@ -16,7 +16,11 @@ from common.utils import (
     request_key_matches,
 )
 from common.notification import show_notification_with_click
-from common.transfer_integrity import parse_content_range, write_resumable
+from common.transfer_integrity import (
+    parse_content_range,
+    resumable_error_payload,
+    write_resumable,
+)
 from client.folder_manifest import (
     MANIFEST_MAX_ENTRIES,
     build_manifest,
@@ -373,7 +377,7 @@ class FileServer:
                 request.headers.get("X-Content-SHA256"),
             )
             if not result["ok"]:
-                return jsonify({"status": "error", "message": result["message"]}), 400
+                return jsonify(resumable_error_payload(result)), 400
             if result["status"] == "partial":
                 return jsonify({
                     "status": "partial",
