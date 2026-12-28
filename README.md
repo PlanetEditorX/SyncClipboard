@@ -139,7 +139,7 @@ JSON body 里的 `key` 与 `?key=` 仍被同一个校验函数接受，但只是
 
 ### 电脑配置
 
-1. 从 [Releases](https://github.com/PlanetEditorX/SyncClipboard/releases) 下载 `SyncClipboard-Windows-<tag>.zip`（例如 `SyncClipboard-Windows-v1.16.0.zip`），解压到任意目录后运行 `SyncClipboard.exe`。旧版可直接解压覆盖：安装包只带 `config/example` 模板，不会覆盖已有的 `config/*.json` 个人配置与 `log/` 日志。
+1. 从 [Releases](https://github.com/PlanetEditorX/SyncClipboard/releases) 下载 `SyncClipboard-Windows-<tag>.zip`（例如 `SyncClipboard-Windows-v1.17.0.zip`），解压到任意目录后运行 `SyncClipboard.exe`。旧版可直接解压覆盖：安装包只带 `config/example` 模板，不会覆盖已有的 `config/*.json` 个人配置与 `log/` 日志。
 2. 解压后编辑 `server_config.json`：
 
    ```json
@@ -230,7 +230,7 @@ JSON body 里的 `key` 与 `?key=` 仍被同一个校验函数接受，但只是
 - **删除**：默认不传播（`sync_deletes=false`）——本机删除不会删服务端/另一端的文件，也不会把本地删掉的文件自动拉回；开启后本机删文件才提交 `delete`，且远端删除仅在本机也开启时才删除本地文件，「删除 vs 修改」总是保留修改后的文件。
 - **边界**：符号链接与 `.DS_Store` / `Thumbs.db` / `desktop.ini` / `~$*` 等临时文件不参与同步；单文件超过 `folder_sync_max_file_mb` 或本地读不到时跳过且保留基线，不会被误判成删除；空目录不同步（子目录随文件路径自动创建）。
 - **安全**：所有 `/folder_sync/*` 路由要求请求头 `key`；相对路径在服务端与客户端两侧校验（禁止 `..`、绝对路径、反斜杠、Windows 保留名等），客户端落盘前再次确认目标位于同步根内；blob 流式校验 SHA-256；服务端对未引用超过 24 小时的旧 blob 惰性清理。
-- **界面**：同步设置页卡片列出每个目录的状态（等待/同步中/已同步/出错）、路径与 ID，支持立即同步、暂停/启用、删除传播开关和移除；仅 PC 端。状态由客户端进程写入 `latest/folder_sync/status.json`，GUI 轮询读取。
+- **界面**：同步设置页卡片列出每个目录的状态（等待/同步中/已同步/出错）、路径与 ID，支持立即同步、暂停/启用、删除传播开关、**双向/仅上传/仅下载**方向切换和移除。状态由客户端进程写入 `latest/folder_sync/status.json`，GUI 轮询读取。服务端提交成功后通过各电脑端 FileServer `/folder_sync/wake` 主动唤醒对端立即同步（约 1–2 秒生效），不再等 15 秒轮询；安卓客户端也支持通过 SAF 目录加入持续同步（主界面「持续同步目录（SAF）」卡片创建/加入/方向/暂停/立即同步）。
 
 「快速操作 → 查看下载记录」是一个**每秒自动刷新**的非模态窗口：上半张表按设备显示「已发字节 / 共享总大小 / 进度 / 文件数 / 状态 / 操作」，下半张表是最近 200 条开始 / 取清单 / 完成 / 中断 / 拒绝 / 取消事件。刷新保留滚动位置与当前行，可以一边传一边盯着看；有「暂停刷新 / 立即刷新」按钮，关掉窗口即停止轮询。记录只留在客户端内存，重启后清空，原文件永远不会被删除。
 
