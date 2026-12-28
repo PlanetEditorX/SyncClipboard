@@ -8,6 +8,7 @@ import platform
 from pathlib import Path                           # 面向对象的文件路径处理
 from client.main_menu import SyncClient            # 客户端同步逻辑类
 from client.file_server import FileServer          # 客户端文件服务类
+from client.folder_sync import FolderSyncService   # 持续文件夹同步
 from common.utils import BASE_DIR, SAFE_POST       # 公共工具
 from logging.handlers import RotatingFileHandler   # 按大小轮转的日志文件处理器
 
@@ -197,14 +198,39 @@ def main():
             logger.error(f"停止 file_server 时出错: {e}")
         sys.exit(1)
 
+    # 持续文件夹同步：没有配置目录时不启动线程
+    synced_folders = getattr(config_manager, "synced_folders", []) or []
+    folder_sync_service = FolderSyncService(
+        BASE_DIR,
+        server_host,
+        server_port,
+        key,
+        local_name,
+        synced_folders,
+        max_file_bytes=int(
+            getattr(config_manager, "folder_sync_max_file_mb", 2048)
+        ) * 1024 * 1024,
+    )
+    if synced_folders:
+        folder_sync_service.start()
+        logger.info("持续文件夹同步已启动: %s 个目录", len(synced_folders))
+
     # ---------- 退出函数 ----------
     def graceful_exit(signum, frame):
         """处理 SIGINT 和 SIGTERM 信号，安全关闭客户端"""
         logger.info("正在关闭客户端...")
         try:
+            folder_sync_service.stop()
+        except Exception as e:
+            logger.error(f"停止持续文件夹同步时出错: {e}")
+        try:
             client.stop()                 # 停止同步客户端（停止网络循环、释放资源）
         except Exception as e:
             logger.error(f"停止客户端时出错: {e}")
+        try:
+            file_server.stop()
+        except Exception:
+            pass
         sys.exit(0)                       # 正常退出
 
     # 注册信号处理器，使得 Ctrl+C 或 kill 命令可以触发 graceful_exit
@@ -220,6 +246,8 @@ def main():
             time.sleep(1)                # 每秒检查一次，避免忙等
     except KeyboardInterrupt:            # 再次捕获 Ctrl+C，确保能够退出
         graceful_exit(None, None)
+    finally:
+        folder_sync_service.stop()
 
 # 程序入口点：当脚本被直接执行时调用 main()
 if __name__ == "__main__":

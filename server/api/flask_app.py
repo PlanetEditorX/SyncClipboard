@@ -47,6 +47,14 @@ from server.core.text_tracker import TextTracker
 from server.core.file_sync import LatestFileManager
 from server.core.file_latest import FileLatestTracker
 from server.core import sync_history
+from server.core.folder_sync import (
+    BlobHashError,
+    BlobTooLarge,
+    FolderNotFound,
+    InvalidChange,
+    get_folder_sync_store,
+)
+from common.folder_sync_utils import FOLDER_SYNC_MAX_FILE_BYTES, is_valid_sha256
 from common.pair_token import parse_pair_token
 from common.transfer_integrity import (
     parse_content_range,
@@ -2302,6 +2310,109 @@ def internal_notify():
         return jsonify({"status": "error", "message": "缺少 changed_type"}), 400
     notify_clients(changed_type)
     return jsonify({"status": "ok"})
+
+# ------------------- 持续文件夹同步 -------------------
+@app.route('/folder_sync/create', methods=['POST'])
+def folder_sync_create():
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "无效请求"}), 400
+    try:
+        summary = get_folder_sync_store().create_folder(
+            data.get("name"), data.get("device") or data.get("source")
+        )
+    except Exception as exc:  # noqa: BLE001 - 不把内部栈暴露给客户端
+        logger.exception("创建同步目录失败: %s", exc)
+        return jsonify({"status": "error", "message": "创建同步目录失败"}), 500
+    return jsonify({"status": "ok", **summary}), 200
+
+
+@app.route('/folder_sync/folders', methods=['GET'])
+def folder_sync_folders():
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    return jsonify({
+        "status": "ok",
+        "folders": get_folder_sync_store().list_folders(),
+    }), 200
+
+
+@app.route('/folder_sync/manifest/<folder_id>', methods=['GET'])
+def folder_sync_manifest(folder_id):
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    since = request.args.get("since")
+    try:
+        payload = get_folder_sync_store().manifest(folder_id, since)
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    return jsonify({"status": "ok", **payload}), 200
+
+
+@app.route('/folder_sync/blob/<folder_id>/<sha256>', methods=['PUT'])
+def folder_sync_put_blob(folder_id, sha256):
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    if not is_valid_sha256(sha256):
+        return jsonify({"status": "error", "message": "sha256 格式不合法"}), 400
+    length = request.content_length
+    if length is not None and length > FOLDER_SYNC_MAX_FILE_BYTES:
+        return jsonify({"status": "error", "message": "文件超过上限"}), 413
+    try:
+        size, existed = get_folder_sync_store().put_blob(
+            folder_id, sha256, request.stream
+        )
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    except BlobTooLarge as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 413
+    except (BlobHashError, InvalidChange) as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    return jsonify({
+        "status": "ok",
+        "sha256": sha256,
+        "size": size,
+        "existed": existed,
+    }), 200
+
+
+@app.route('/folder_sync/blob/<folder_id>/<sha256>', methods=['GET'])
+def folder_sync_get_blob(folder_id, sha256):
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    try:
+        path = get_folder_sync_store().blob_path(folder_id, sha256)
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    if path is None:
+        return jsonify({"status": "error", "message": "blob 不存在"}), 404
+    return send_file(str(path), mimetype="application/octet-stream",
+                     conditional=True, etag=True, max_age=0)
+
+
+@app.route('/folder_sync/commit', methods=['POST'])
+def folder_sync_commit():
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "无效请求"}), 400
+    try:
+        result = get_folder_sync_store().commit(
+            data.get("folder_id"),
+            data.get("device") or data.get("source"),
+            data.get("base_revision"),
+            data.get("changes"),
+        )
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    except InvalidChange as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    status_code = 409 if result.get("status") == "conflict" else 200
+    return jsonify(result), status_code
+
 
 # ------------------- 启动函数 -------------------
 def start_flask():
