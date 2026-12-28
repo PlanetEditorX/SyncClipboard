@@ -28,12 +28,42 @@ class TestSyncHistoryStore(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_sensitive_codes_and_passwords_are_not_recorded(self):
-        for text in ("123456", "验证码：8291，5分钟内有效", "password: hunter2", "密码=abc"):
+        for text in (
+            "123456",
+            "验证码：8291（5 分钟内有效）",
+            "password: hunter2",
+            "密码=abc",
+            "卡号 4532 0151 1283 0366",
+            "4532015112830366",
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA",
+            "AKIAIOSFODNN7EXAMPLE",
+            "ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMe",
+        ):
             self.assertTrue(sync_history.is_sensitive_text(text), text)
-        for text in ("普通的一段文字", "手机号 13800138000", "会议 15:30 开始"):
+        for text in (
+            "普通的一段文字",
+            "手机号 13800138000",
+            "会议 15:30 开始",
+            "订单号 1234567890123456",
+            "一段普通说明 2026-12-28",
+        ):
             self.assertFalse(sync_history.is_sensitive_text(text), text)
         self.assertFalse(sync_history.record({"id": "t1", "type": "text", "content": "123456", "source": "phone"}))
         self.assertEqual(sync_history.count(), 0)
+
+    def test_history_file_is_owner_only(self):
+        self.assertTrue(sync_history.record({"id": "p1", "type": "text", "content": "hello", "source": "PC"}))
+        if os.name != "nt":
+            self.assertEqual(os.stat(self.history_file).st_mode & 0o777, 0o600)
+        else:
+            import win32security
+
+            descriptor = win32security.GetFileSecurity(
+                str(self.history_file), win32security.DACL_SECURITY_INFORMATION
+            )
+            dacl = descriptor.GetSecurityDescriptorDacl()
+            self.assertEqual(dacl.GetAceCount(), 1)
 
     def test_record_query_dedupe_and_cap(self):
         self.assertTrue(sync_history.record({"id": "t1", "type": "text", "content": "hello 世界", "source": "PC"}))

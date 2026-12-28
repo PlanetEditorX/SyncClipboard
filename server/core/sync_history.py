@@ -2,7 +2,8 @@
 
 借鉴 NectarLink 的 Timeline / Clipboard history：
 - 只保留本机最近 500 条记录，原子写盘；
-- 验证码（4~8 位纯数字或带「验证码」字样的码）和密码类内容不入库；
+- 验证码（4~8 位纯数字或带「验证码」字样的码）、密码、银行卡号、私钥和常见令牌不入库；
+- 历史文件仅当前用户可读写（POSIX 0600 / Windows 仅当前用户 ACL）；
 - 按内容 / 来源 / 类型搜索，供面板的「同步历史」窗口使用。
 """
 
@@ -20,6 +21,7 @@ MAX_RECORDS = 500
 MAX_CONTENT_CHARS = 4000
 
 _LOCK = threading.Lock()
+_PERMISSION_CHECKED = set()
 
 _OTP_PATTERNS = (
     re.compile(r"^\d{4,8}$"),
@@ -30,10 +32,33 @@ _OTP_PATTERNS = (
     re.compile(r"\d{4,8}\s*(?:是|为)?\s*(?:您的|你的)?\s*(?:验证码|校验码|动态码|安全码|otp)", re.IGNORECASE),
 )
 _PASSWORD_PATTERN = re.compile(r"(?:password|passwd|pwd|密码|口令)\s*[:：=]", re.IGNORECASE)
+_PRIVATE_KEY_PATTERN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+_SECRET_TOKEN_PATTERNS = (
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+)
+_BANK_CARD_PATTERN = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+
+
+def _luhn_valid(digits):
+    if not (13 <= len(digits) <= 19) or not digits.isdigit():
+        return False
+    total = 0
+    parity = len(digits) % 2
+    for index, char in enumerate(digits):
+        value = int(char)
+        if index % 2 == parity:
+            value *= 2
+            if value > 9:
+                value -= 9
+        total += value
+    return total % 10 == 0
 
 
 def is_sensitive_text(text):
-    """是否为不应写入历史的敏感内容（验证码 / 密码类文本）。"""
+    """是否为不应写入历史的敏感内容（验证码 / 密码 / 银行卡 / 私钥 / 令牌）。"""
     if not isinstance(text, str):
         return False
     stripped = text.strip()
@@ -41,7 +66,17 @@ def is_sensitive_text(text):
         return True
     if _PASSWORD_PATTERN.search(stripped):
         return True
-    return any(pattern.search(stripped) for pattern in _OTP_PATTERNS)
+    if _PRIVATE_KEY_PATTERN.search(stripped):
+        return True
+    if any(pattern.search(stripped) for pattern in _OTP_PATTERNS):
+        return True
+    if any(pattern.search(stripped) for pattern in _SECRET_TOKEN_PATTERNS):
+        return True
+    for match in _BANK_CARD_PATTERN.finditer(stripped):
+        digits = re.sub(r"\D", "", match.group(0))
+        if _luhn_valid(digits):
+            return True
+    return False
 
 
 def _empty():
@@ -52,6 +87,10 @@ def _load():
     path = Path(HISTORY_FILE)
     if not path.exists():
         return _empty()
+    path_key = str(path)
+    if path_key not in _PERMISSION_CHECKED:
+        _tighten_permissions(path)
+        _PERMISSION_CHECKED.add(path_key)
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -62,12 +101,52 @@ def _load():
     return [item for item in data if isinstance(item, dict)]
 
 
+def _tighten_permissions(path):
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    if os.name != "nt":
+        return
+    try:
+        import ntsecuritycon
+        import win32api
+        import win32security
+    except ImportError:
+        return
+    try:
+        token = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(), win32security.TOKEN_QUERY
+        )
+        try:
+            user_sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        finally:
+            token.Close()
+        dacl = win32security.ACL()
+        dacl.AddAccessAllowedAce(
+            win32security.ACL_REVISION, ntsecuritycon.FILE_ALL_ACCESS, user_sid
+        )
+        descriptor = win32security.SECURITY_DESCRIPTOR()
+        descriptor.SetSecurityDescriptorDacl(1, dacl, 0)
+        descriptor.SetSecurityDescriptorOwner(user_sid, 0)
+        win32security.SetFileSecurity(
+            str(path),
+            win32security.DACL_SECURITY_INFORMATION
+            | win32security.OWNER_SECURITY_INFORMATION
+            | win32security.PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _save(items):
     path = Path(HISTORY_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(items, handle, ensure_ascii=False, indent=2)
+    _tighten_permissions(tmp)
     os.replace(tmp, path)
 
 
