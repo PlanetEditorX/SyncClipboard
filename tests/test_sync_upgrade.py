@@ -447,52 +447,5 @@ class TestDoctorAndPairing(unittest.TestCase):
         self.assertFalse(pixmap.isNull())
 
 
-class TestSidebarLayout(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication
-
-        cls.app = QApplication.instance() or QApplication([])
-
-    def test_sidebar_pages_and_tools_exist(self):
-        from gui.qt_main_window import MainWindow
-
-        config = SimpleNamespace(
-            server_host="192.0.2.10",
-            server_port=8000,
-            local_name="Test-PC",
-            file_server_port=8899,
-            key="secret",
-            save_path=tempfile.gettempdir(),
-            appearance_mode="Light",
-            is_autostart_enabled=lambda: False,
-        )
-        manager = SimpleNamespace(config=config, file_handler=None)
-        manager.get_service_state = lambda: {
-            "server_enabled": False,
-            "client_enabled": False,
-            "server_alive": False,
-            "client_alive": False,
-            "busy": False,
-        }
-        manager.restart_services_async = lambda: True
-        manager.restart_client_async = lambda: True
-        window = MainWindow(manager)
-        window._status_timer.stop()
-        self.addCleanup(window.deleteLater)
-
-        self.assertEqual(window.stack.count(), 4)
-        self.assertEqual(set(window.nav_buttons), {"overview", "sync", "logs", "settings"})
-        window._switch_page("sync")
-        self.assertEqual(window.stack.currentIndex(), 1)
-        self.assertEqual(window.page_heading.text(), "同步设置")
-        for button in (window.history_button, window.doctor_button, window.pairing_button):
-            self.assertTrue(button.isEnabled())
-        with patch("gui.qt_main_window.HistoryDialog") as history_cls:
-            window._show_history()
-            history_cls.assert_called_once()
-
-
 if __name__ == "__main__":
     unittest.main()

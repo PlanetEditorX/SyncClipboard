@@ -93,7 +93,6 @@ class TestTrayHasNoRepositoryEntry(unittest.TestCase):
             labels,
             [
                 "打开 SyncClipboard",
-                "旧版界面（PySide6）",
                 "获取共享文件",
                 "下载记录",
                 "同步客户端",
@@ -109,75 +108,6 @@ class TestTrayHasNoRepositoryEntry(unittest.TestCase):
 
     def test_tray_manager_has_no_repository_helper(self):
         self.assertFalse(hasattr(TrayManager, "open_repository"))
-
-
-class TestPanelRepositoryButton(unittest.TestCase):
-    """真实窗口 + offscreen 平台：按钮存在、点了真的开浏览器。"""
-
-    @classmethod
-    def setUpClass(cls):
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        from PySide6.QtWidgets import QApplication
-
-        cls.app = QApplication.instance()
-        if cls.app is None:
-            try:
-                cls.app = QApplication([])
-            except Exception as exc:  # noqa: BLE001 - 缺平台插件时跳过
-                raise unittest.SkipTest(f"无法创建 QApplication: {exc}")
-
-    def _build_window(self):
-        from gui.qt_main_window import MainWindow
-
-        config = SimpleNamespace(
-            server_host="192.0.2.10",
-            server_port=8000,
-            local_name="Test-PC",
-            file_server_port=8899,
-            key="secret",
-            save_path=str(Path(tempfile.gettempdir())),
-            appearance_mode="Light",
-            is_autostart_enabled=lambda: False,
-        )
-        manager = SimpleNamespace(config=config, file_handler=None)
-        manager.get_service_state = lambda: {
-            "server_enabled": False,
-            "client_enabled": False,
-            "server_alive": False,
-            "client_alive": False,
-            "busy": False,
-        }
-        manager.restart_services_async = lambda: True
-        manager.restart_client_async = lambda: True
-
-        window = MainWindow(manager)
-        window._status_timer.stop()
-        self.addCleanup(window.deleteLater)
-        return window
-
-    def test_button_sits_next_to_update_with_repo_in_tooltip(self):
-        window = self._build_window()
-
-        self.assertEqual(window.repo_button.text(), "查看仓库")
-        self.assertIn(PROJECT_PAGE, window.repo_button.toolTip())
-
-    def test_click_opens_repository(self):
-        window = self._build_window()
-        with patch("gui.qt_main_window.open_url", return_value=(True, "")) as opener, \
-             patch.object(qt_dialogs, "info_message") as dialog:
-            window.repo_button.click()
-
-        opener.assert_called_once_with(PROJECT_PAGE)
-        dialog.assert_not_called()
-
-    def test_click_failure_tells_the_user(self):
-        window = self._build_window()
-        with patch("gui.qt_main_window.open_url", return_value=(False, "打不开")), \
-             patch.object(qt_dialogs, "info_message") as dialog:
-            window.repo_button.click()
-
-        self.assertEqual(dialog.call_args.args[0], "无法打开浏览器")
-        self.assertIn(PROJECT_PAGE, dialog.call_args.args[1])
 
 
 if __name__ == "__main__":

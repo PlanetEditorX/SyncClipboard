@@ -18,9 +18,8 @@ from unittest.mock import MagicMock, patch
 from common.utils import open_path
 from gui import qt_dialogs
 from gui.config_manager import LOCAL_SERVER_HOST, ConfigManager
-from gui.qt_main_window import MainWindow, points_to_local_server
+from gui.main_window import points_to_local_server
 from gui.tray_manager import TrayManager
-from gui.qt_theme import LIGHT
 
 BASE_CONFIG = {
     "server_host": "192.168.1.10",
@@ -170,92 +169,6 @@ class TestServerKeySync(unittest.TestCase):
             self.assertTrue(points_to_local_server(host), host)
         for host in ("192.168.1.23", "", None, "127.0.0.2"):
             self.assertFalse(points_to_local_server(host), host)
-
-
-class _BareWindow:
-    """只装 save_settings 需要的控件，省掉 Qt 窗口构造。"""
-
-    def __init__(self, host, key, server_enabled=True):
-        self._palette = dict(LIGHT)
-        self.config = SimpleNamespace(
-            server_host="old-host",
-            server_port=8000,
-            local_name="Old-PC",
-            file_server_port=8899,
-            key="old-key",
-            save_path="D:/Old",
-            file_share_ttl_minutes=30,
-            text_sync_mode="both",
-            file_sync_mode="both",
-            folder_sync_enabled=True,
-            notify_remote_push=True,
-            update_client_config=MagicMock(return_value=True),
-            apply_key_to_server_config=MagicMock(return_value=True),
-            apply_file_share_ttl_to_server_config=MagicMock(return_value=True),
-        )
-        self.manager = MagicMock()
-        self.manager.get_service_state.return_value = {
-            "server_enabled": server_enabled, "client_enabled": True, "busy": False,
-            "server_alive": server_enabled, "client_alive": True,
-        }
-        self.settings_message = MagicMock()
-        self.welcome_detail = MagicMock()
-        self.server_host_edit = MagicMock()
-        self.server_host_edit.text.return_value = host
-        self.server_port_edit = MagicMock()
-        self.server_port_edit.text.return_value = "8000"
-        self.local_name_edit = MagicMock()
-        self.local_name_edit.text.return_value = "PC"
-        self.file_port_edit = MagicMock()
-        self.file_port_edit.text.return_value = "8899"
-        self.key_edit = MagicMock()
-        self.key_edit.text.return_value = key
-        self.save_path_edit = MagicMock()
-        self.save_path_edit.text.return_value = "D:/Old"
-        self.key_hint = None     # 裸窗口没有提示标签，_refresh_key_hint 应跳过
-
-    def save(self):
-        window = MainWindow.__new__(MainWindow)
-        for name, value in vars(self).items():
-            setattr(window, name, value)
-        window.save_settings()
-        return window
-
-
-class TestPanelSaveKeyBehaviour(unittest.TestCase):
-    def test_local_host_syncs_key_and_restarts_server(self):
-        window = _BareWindow(LOCAL_SERVER_HOST, "new-key")
-
-        window.save()
-
-        window.config.apply_key_to_server_config.assert_called_once_with()
-        window.manager.restart_services_async.assert_called_once_with()
-
-    def test_remote_host_without_local_server_leaves_its_key_alone(self):
-        window = _BareWindow("192.168.1.23", "remote-key", server_enabled=False)
-
-        window.save()
-
-        window.config.apply_key_to_server_config.assert_not_called()
-        # 连的是远端，只重启客户端让新凭证生效
-        window.manager.restart_client_async.assert_called_once_with()
-        window.manager.restart_services_async.assert_not_called()
-
-    def test_remote_host_but_local_server_on_syncs_key(self):
-        """本机服务器开着时，面板密钥就是它的密钥 —— 哪怕客户端连的是 LAN IP。"""
-        window = _BareWindow("192.168.1.23", "new-key", server_enabled=True)
-
-        window.save()
-
-        window.config.apply_key_to_server_config.assert_called_once_with()
-        window.manager.restart_services_async.assert_called_once_with()
-
-    def test_unchanged_key_does_not_touch_server(self):
-        window = _BareWindow(LOCAL_SERVER_HOST, "old-key")
-
-        window.save()
-
-        window.config.apply_key_to_server_config.assert_not_called()
 
 
 if __name__ == "__main__":

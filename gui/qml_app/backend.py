@@ -1,7 +1,7 @@
-"""QML 界面原型的 Python 后端桥。
+"""QML 界面的 Python 后端桥。
 
-只为原型服务：读取现有 config/ 与 HTTP 接口（/diagnostics、/history、/clients），
-把数据整理成 QML 可以直接渲染的属性；不修改正式 PySide6 窗口，也不写配置。
+读取现有 config/ 与 HTTP 接口（/diagnostics、/history、/clients 等），
+把数据整理成 QML 可以直接渲染的属性。
 """
 
 import json

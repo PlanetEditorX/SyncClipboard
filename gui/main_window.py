@@ -1,7 +1,6 @@
-"""客户端设置的纯逻辑校验。
+"""客户端设置的纯逻辑校验与地址判断。
 
-界面已经迁到 PySide6（gui.qt_main_window），这里只保留不依赖任何
-图形库的校验函数，便于在无显示环境下单测。
+界面已统一切到 QML（gui.qml_app），这里保留不依赖图形库的函数，便于单测。
 """
 
 from common.sync_modes import MODE_BOTH, VALID_MODES
@@ -52,6 +51,13 @@ MAX_FOLDER_CONFIRM_TIMEOUT_SECONDS = 300
 # 手机直接推给「本机服务器」时本来就会弹；但服务器再把内容派发到另一台
 # 电脑的客户端时，那条链路原来只在后台写剪贴板，用户看不到任何提示。
 DEFAULT_NOTIFY_REMOTE_PUSH = True
+
+LOCAL_HOST_ALIASES = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def points_to_local_server(host):
+    """连接的服务器地址是不是本机。"""
+    return str(host or "").strip().lower() in LOCAL_HOST_ALIASES
 
 
 def validate_client_settings(

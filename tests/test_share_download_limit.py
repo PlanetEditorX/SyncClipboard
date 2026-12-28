@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from client.file_server import FileServer
-from gui import qt_main_window
 from gui.main_window import validate_client_settings
 
 
@@ -71,45 +70,6 @@ class TestValidateDownloadLimit(unittest.TestCase):
         for value in (-1, 100, "abc", None, ""):
             with self.assertRaises(ValueError):
                 self._validate(value)
-
-
-class TestCollectSyncSettings(unittest.TestCase):
-    """面板开关关闭 = 0（不限制），开启时读数字框。"""
-
-    @staticmethod
-    def _window(cancel_on, limit_text="2"):
-        edit = lambda text: MagicMock(**{"text.return_value": str(text)})
-        switch = lambda on: MagicMock(**{"isChecked.return_value": bool(on)})
-        return SimpleNamespace(
-            folder_sync_switch=switch(True),
-            folder_limit_edit=edit(10),
-            folder_count_edit=edit(3000),
-            share_ttl_edit=edit(30),
-            share_auto_cancel_switch=switch(cancel_on),
-            share_limit_edit=edit(limit_text),
-            config=SimpleNamespace(
-                text_sync_mode="both",
-                file_sync_mode="both",
-                folder_sync_enabled=True,
-                folder_zip_confirm_gb=10,
-                folder_file_count_confirm=3000,
-                file_share_ttl_minutes=30,
-                share_download_limit=0,
-            ),
-            _selected_mode=lambda buttons, fallback: fallback,
-        )
-
-    def test_switch_off_is_unlimited(self):
-        values = qt_main_window.MainWindow._collect_sync_settings(
-            self._window(False)
-        )
-        self.assertEqual(values["share_download_limit"], 0)
-
-    def test_switch_on_reads_count(self):
-        values = qt_main_window.MainWindow._collect_sync_settings(
-            self._window(True, "3")
-        )
-        self.assertEqual(values["share_download_limit"], "3")
 
 
 class TestByteAccounting(_ShareFixture):
