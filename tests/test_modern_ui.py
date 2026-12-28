@@ -173,7 +173,7 @@ class TestModernUiCompatibility(unittest.TestCase):
         self.assertNotIn("--onefile", command)
         # QML 文件需要显式打包；旧 customtkinter 资源不再手工搬运
         add_data = [value for value in command if str(value).startswith("--add-data=")]
-        self.assertTrue(any("qml_prototype" in value for value in add_data), add_data)
+        self.assertTrue(any("qml_app" in value for value in add_data), add_data)
         self.assertFalse(any("customtkinter" in value for value in add_data))
         self.assertIn("--exclude-module=tkinter", command)
         self.assertIn("--exclude-module=customtkinter", command)

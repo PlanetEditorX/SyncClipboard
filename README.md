@@ -83,13 +83,13 @@ python client/run.py    # 只跑剪贴板客户端
 新界面方向（侧边栏分页 + 现代卡片，对齐 NectarLink 风格）目前在独立原型里验证，**尚未替换正式 PySide6 窗口**；正式后端与配置完全复用：
 
 ```bash
-python gui/qml_prototype/run.py            # 读取真实配置，连接现有服务端接口
-python gui/qml_prototype/run.py --demo     # 演示数据，不访问服务端
-python gui/qml_prototype/run.py --demo --theme dark --screenshot out.png
-python gui/qml_prototype/run.py --demo --page timeline --overlay pairing
+python gui/qml_app/run.py            # 读取真实配置，连接现有服务端接口
+python gui/qml_app/run.py --demo     # 演示数据，不访问服务端
+python gui/qml_app/run.py --demo --theme dark --screenshot out.png
+python gui/qml_app/run.py --demo --page timeline --overlay pairing
 ```
 
-界面图标统一为内置矢量绘制（`Icon.qml`，Canvas 线条图标，随主题自动变色）；原型已包含：总览 / 同步设置 / 设备 / 时间线 / 运行日志 / 下载记录 / 设置 七个页面，连接诊断与扫码配对弹层；下载记录页读取本机 FileServer 的 `/downloads`（传输会话进度 + 最近事件，每 5 秒自动刷新，并支持“取消传输 / 取消共享”调用 `/downloads/cancel`），设备页即客户端管理（推送次数 / 成功率 / 上次连接、移除与黑名单操作，远端服务器自动只读），浅色与深色主题切换（跟随系统 / 浅色 / 深色，选择会写入 `gui_state.json`），时间线页同步历史改为走服务端 `/history?q=&type=&offset=` 查询（全量 500 条、每页 50 条「加载更多」、输入 280ms 防抖、显示总数与加载/错误态）并支持复制，顶栏搜索框或 `Ctrl+K` 打开命令面板（搜页面 / 常用操作 / 设备 / 同步历史，↑↓ 选择、Enter 执行、Esc 关闭，历史项回车复制），连接诊断弹层，扫码配对二维码弹层；**连接设置、同步控制与更新源可直接编辑并保存到现有 `client_config.json`**（文字/文件方向、目录同步开关与大小/文件数/确认时长阈值、共享存活时间、可下载次数、派发通知开关、更新源三档/镜像前缀/HTTP 代理；校验复用 `validate_client_settings`，改共享密钥/存活时间时同步服务端配置）。**新版界面已成为托盘默认主窗口**（`python gui/run.py` 启动后点托盘「打开 SyncClipboard」即打开 QML 界面）：与正式程序共用同一份配置与服务队列，总览页的服务开关可启停真实进程，保存配置后按改动触发客户端/服务重启，托盘「查看运行日志」会直接打开 QML 运行日志页。需要回退或对照排查时可加 `--legacy-ui`（或环境变量 `SYNCCLIPBOARD_LEGACY_UI=1`），或点托盘「旧版界面（PySide6）」。总览页底部另有「快速操作」卡片（获取共享文件 / 打开下载目录 / 重启已启用服务 / 打开配置目录 / 查看仓库 / 退出程序），复用托盘与文件处理器流程；托盘菜单新增「下载记录」直达 QML 下载记录页；设置页「关于与更新」卡片支持完整更新链路（按当前更新源检查新版本 → 下载并显示进度/可取消 → 解压就绪后重启替换更新），设置页「外观」卡片补上开机后台启动开关；时间线页新增「清空历史」按钮（调用 `/history/clear`）。日志页新增自动刷新开关（2 秒，仅页面可见且开启时读取）、跟随尾部/自动滚到底与「复制全部」；设置页保存目录支持原生目录选择器，共享密钥提示本机/远端归属，连接表单与更新源在保存前内联校验并提示错误；窗口逻辑宽度 `<1280` 时侧边栏可收起、总览/同步/设置卡片改单列，窗口尺寸与位置会记忆到 `gui_state.json`；「跟随系统」主题监听 `colorSchemeChanged` 实时生效。设计稿与效果图在 `docs/ui-prototype/`（`index.html`、`overview-light/dark.png`、`qml-prototype-light/dark.png`）。分支 `feat/qt-quick-ui` 用于验证这条路线。
+界面图标统一为内置矢量绘制（`Icon.qml`，Canvas 线条图标，随主题自动变色）；界面已包含：总览 / 同步设置 / 设备 / 时间线 / 运行日志 / 下载记录 / 设置 七个页面，连接诊断与扫码配对弹层；下载记录页读取本机 FileServer 的 `/downloads`（传输会话进度 + 最近事件，每 5 秒自动刷新，并支持“取消传输 / 取消共享”调用 `/downloads/cancel`），设备页即客户端管理（推送次数 / 成功率 / 上次连接、移除与黑名单操作，远端服务器自动只读），浅色与深色主题切换（跟随系统 / 浅色 / 深色，选择会写入 `gui_state.json`），时间线页同步历史改为走服务端 `/history?q=&type=&offset=` 查询（全量 500 条、每页 50 条「加载更多」、输入 280ms 防抖、显示总数与加载/错误态）并支持复制，顶栏搜索框或 `Ctrl+K` 打开命令面板（搜页面 / 常用操作 / 设备 / 同步历史，↑↓ 选择、Enter 执行、Esc 关闭，历史项回车复制），连接诊断弹层，扫码配对二维码弹层；**连接设置、同步控制与更新源可直接编辑并保存到现有 `client_config.json`**（文字/文件方向、目录同步开关与大小/文件数/确认时长阈值、共享存活时间、可下载次数、派发通知开关、更新源三档/镜像前缀/HTTP 代理；校验复用 `validate_client_settings`，改共享密钥/存活时间时同步服务端配置）。**新版界面已成为托盘默认主窗口**（`python gui/run.py` 启动后点托盘「打开 SyncClipboard」即打开 QML 界面）：与正式程序共用同一份配置与服务队列，总览页的服务开关可启停真实进程，保存配置后按改动触发客户端/服务重启，托盘「查看运行日志」会直接打开 QML 运行日志页。需要回退或对照排查时可加 `--legacy-ui`（或环境变量 `SYNCCLIPBOARD_LEGACY_UI=1`），或点托盘「旧版界面（PySide6）」。总览页底部另有「快速操作」卡片（获取共享文件 / 打开下载目录 / 重启已启用服务 / 打开配置目录 / 查看仓库 / 退出程序），复用托盘与文件处理器流程；托盘菜单新增「下载记录」直达 QML 下载记录页；设置页「关于与更新」卡片支持完整更新链路（按当前更新源检查新版本 → 下载并显示进度/可取消 → 解压就绪后重启替换更新），设置页「外观」卡片补上开机后台启动开关；时间线页新增「清空历史」按钮（调用 `/history/clear`）。日志页新增自动刷新开关（2 秒，仅页面可见且开启时读取）、跟随尾部/自动滚到底与「复制全部」；设置页保存目录支持原生目录选择器，共享密钥提示本机/远端归属，连接表单与更新源在保存前内联校验并提示错误；窗口逻辑宽度 `<1280` 时侧边栏可收起、总览/同步/设置卡片改单列，窗口尺寸与位置会记忆到 `gui_state.json`；「跟随系统」主题监听 `colorSchemeChanged` 实时生效。界面代码位于 `gui/qml_app/`。
 
 ### Docker 部署示例
 
@@ -413,7 +413,7 @@ SyncClipboard/
 │   ├── file_watcher_handler.py
 │   ├── main_window.py         # 设置校验（纯逻辑）
 │   ├── icon_theme.py
-│   ├── qml_prototype/         # Qt Quick/QML 界面原型（run.py + backend.py + qml/*.qml）
+│   ├── qml_app/         # Qt Quick/QML 界面（run.py + backend.py + qml/*.qml）
 │   └── icon/                  # 托盘图标（浅色 / 深色）
 ├── server/
 │   ├── run.py                 # 服务端主入口（监听 0.0.0.0）
