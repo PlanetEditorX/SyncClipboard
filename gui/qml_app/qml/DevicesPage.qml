@@ -105,7 +105,7 @@ Item {
                             Column {
                                 x: 58
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: parent.width - 58 - 258
+                                width: parent.width - 58 - 286
                                 spacing: 2
                                 Row {
                                     spacing: 6
@@ -126,8 +126,10 @@ Item {
                                 Text { width: parent.width; text: modelData.meta; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily; elide: Text.ElideRight }
                                 Text {
                                     width: parent.width
-                                    text: "推送 " + modelData.pushTotal + " 次 · 成功 " + modelData.pushOk
-                                          + " · 推送率 " + modelData.pushRateText + " · 上次连接 " + modelData.lastAliveText
+                                    text: modelData.isServer
+                                          ? ("本机服务器 · 上次连接 " + modelData.lastAliveText)
+                                          : ("推送 " + modelData.pushTotal + " 次 · 成功 " + modelData.pushOk
+                                             + " · 推送率 " + modelData.pushRateText + " · 上次连接 " + modelData.lastAliveText)
                                     color: theme.faint
                                     font.pixelSize: 11
                                     font.family: theme.fontFamily
@@ -140,9 +142,9 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 8
                                 Rectangle {
-                                    height: 24
-                                    width: 58
-                                    radius: 12
+                                    height: 30
+                                    width: 64
+                                    radius: 9
                                     color: modelData.statusKind === "on" ? theme.successSoft : theme.cardAlt
                                     border.width: modelData.statusKind === "on" ? 0 : 1
                                     border.color: theme.border
@@ -174,7 +176,7 @@ Item {
                                     }
                                 }
                                 Rectangle {
-                                    width: modelData.blacklisted ? 92 : 72
+                                    width: 88
                                     height: 30
                                     radius: 9
                                     color: modelData.blacklisted

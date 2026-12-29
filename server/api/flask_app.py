@@ -50,6 +50,7 @@ from server.core import sync_history
 from server.core.folder_sync import (
     BlobHashError,
     BlobTooLarge,
+    FolderAccessDenied,
     FolderNotFound,
     InvalidChange,
     QuotaExceeded,
@@ -2354,6 +2355,24 @@ def folder_sync_folders():
     }), 200
 
 
+@app.route('/folder_sync/folders/<folder_id>/policy', methods=['PUT'])
+def folder_sync_policy(folder_id):
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "无效请求"}), 400
+    try:
+        summary = get_folder_sync_store().set_policy(
+            folder_id, data.get("mode"), data.get("devices")
+        )
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    except InvalidChange as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    return jsonify({"status": "ok", **summary}), 200
+
+
 @app.route('/folder_sync/folders/<folder_id>', methods=['DELETE'])
 def folder_sync_delete_folder(folder_id):
     if not require_key():
@@ -2369,15 +2388,55 @@ def folder_sync_delete_folder(folder_id):
     return jsonify({"status": "ok", "deleted": True}), 200
 
 
+@app.route('/folder_sync/ios/changes/<folder_id>', methods=['GET'])
+def folder_sync_ios_changes(folder_id):
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    try:
+        payload = get_folder_sync_store().ios_changes(
+            folder_id, request.args.get("device")
+        )
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    except FolderAccessDenied as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 403
+    except InvalidChange as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    return jsonify({"status": "ok", **payload}), 200
+
+
+@app.route('/folder_sync/ios/ack', methods=['POST'])
+def folder_sync_ios_ack():
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "无效请求"}), 400
+    try:
+        result = get_folder_sync_store().ios_ack(
+            data.get("folder_id"), data.get("device"), data.get("revision")
+        )
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    except FolderAccessDenied as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 403
+    except InvalidChange as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    return jsonify(result), 200
+
+
 @app.route('/folder_sync/manifest/<folder_id>', methods=['GET'])
 def folder_sync_manifest(folder_id):
     if not require_key():
         return jsonify({"status": "error", "message": "密钥错误"}), 403
     since = request.args.get("since")
+    device = request.args.get("device")
     try:
-        payload = get_folder_sync_store().manifest(folder_id, since)
+        payload = get_folder_sync_store().manifest(folder_id, since, device=device)
     except FolderNotFound as exc:
         return jsonify({"status": "error", "message": str(exc)}), 404
+    except FolderAccessDenied as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 403
     return jsonify({"status": "ok", **payload}), 200
 
 
@@ -2392,10 +2451,12 @@ def folder_sync_put_blob(folder_id, sha256):
         return jsonify({"status": "error", "message": "文件超过上限"}), 413
     try:
         size, existed = get_folder_sync_store().put_blob(
-            folder_id, sha256, request.stream
+            folder_id, sha256, request.stream, device=request.args.get("device")
         )
     except FolderNotFound as exc:
         return jsonify({"status": "error", "message": str(exc)}), 404
+    except FolderAccessDenied as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 403
     except BlobTooLarge as exc:
         return jsonify({"status": "error", "message": str(exc)}), 413
     except QuotaExceeded as exc:
@@ -2415,9 +2476,13 @@ def folder_sync_get_blob(folder_id, sha256):
     if not require_key():
         return jsonify({"status": "error", "message": "密钥错误"}), 403
     try:
-        path = get_folder_sync_store().blob_path(folder_id, sha256)
+        path = get_folder_sync_store().blob_path(
+            folder_id, sha256, device=request.args.get("device")
+        )
     except FolderNotFound as exc:
         return jsonify({"status": "error", "message": str(exc)}), 404
+    except FolderAccessDenied as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 403
     if path is None:
         return jsonify({"status": "error", "message": "blob 不存在"}), 404
     return send_file(str(path), mimetype="application/octet-stream",
@@ -2474,6 +2539,8 @@ def folder_sync_commit():
         )
     except FolderNotFound as exc:
         return jsonify({"status": "error", "message": str(exc)}), 404
+    except FolderAccessDenied as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 403
     except QuotaExceeded as exc:
         return jsonify({"status": "error", "message": str(exc)}), 507
     except InvalidChange as exc:

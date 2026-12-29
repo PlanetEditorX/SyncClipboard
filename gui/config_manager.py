@@ -395,6 +395,17 @@ class ConfigManager:
                 interval = default_interval
             if not 5 <= interval <= 3600:
                 interval = default_interval
+            direction = str(raw.get("direction") or "both").strip().lower()
+            if direction not in ("both", "upload", "download"):
+                direction = "both"
+            allowed_mode = str(raw.get("allowed_mode") or "all").strip().lower()
+            if allowed_mode not in ("all", "allow", "deny"):
+                allowed_mode = "all"
+            allowed_devices = []
+            for item in (raw.get("allowed_devices") or []):
+                value = str(item or "").strip()[:80]
+                if value and value not in allowed_devices:
+                    allowed_devices.append(value)
             result.append({
                 "folder_id": folder_id,
                 "name": name,
@@ -403,7 +414,10 @@ class ConfigManager:
                 "sync_deletes": ConfigManager._coerce_bool(
                     raw.get("sync_deletes"), False
                 ),
+                "direction": direction,
                 "interval_seconds": interval,
+                "allowed_mode": allowed_mode,
+                "allowed_devices": allowed_devices,
             })
         return result
 

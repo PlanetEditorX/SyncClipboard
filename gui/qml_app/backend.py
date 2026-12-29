@@ -236,6 +236,27 @@ def _normalize_download_event(row):
     }
 
 
+FOLDER_SYNC_MODE_SPECS = {
+    "both": ("both", False),
+    "upload": ("upload", False),
+    "download": ("download", False),
+    "upload_delete": ("upload", True),
+    "download_delete": ("download", True),
+    "both_delete": ("both", True),
+}
+FOLDER_SYNC_MODE_LABELS = {
+    "both": "双向同步",
+    "upload": "增量推送",
+    "download": "增量拉取",
+    "upload_delete": "推送带删除",
+    "download_delete": "拉取带删除",
+    "both_delete": "双向带删除",
+}
+FOLDER_SYNC_MODE_CYCLE = [
+    "both", "upload", "download", "upload_delete", "download_delete", "both_delete",
+]
+
+
 def _normalize_device(entry):
     name = str(entry.get("local_name") or "未知设备")
     os_name = str(entry.get("os") or "Unknown")
@@ -597,6 +618,13 @@ class Backend(QObject):
         self._folder_sync_history = entries[:100]
 
     @staticmethod
+    def _format_interval(seconds):
+        value = int(seconds or 0)
+        if value % 60 == 0 and value >= 60:
+            return f"{value // 60}分"
+        return f"{value}秒"
+
+    @staticmethod
     def _format_progress_bytes(value):
         size = float(max(0, int(value or 0)))
         if size >= 1024 * 1024 * 1024:
@@ -678,13 +706,44 @@ class Backend(QObject):
             row["renamed"] = int(status.get("renamed") or 0)
             row["progress"] = status.get("progress") or {}
             row["progressText"] = self._folder_sync_progress_text(status)
+            try:
+                interval = int(row.get("interval_seconds") or 15)
+            except (TypeError, ValueError):
+                interval = 15
+            if interval < 5:
+                interval = 5
+            if interval > 3600:
+                interval = 3600
+            row["interval_seconds"] = interval
+            row["intervalLabel"] = self._format_interval(interval)
             direction = str(row.get("direction") or "both")
             if direction not in ("both", "upload", "download"):
                 direction = "both"
+            sync_deletes = bool(row.get("sync_deletes"))
+            if direction == "both":
+                mode = "both_delete" if sync_deletes else "both"
+            elif direction == "upload":
+                mode = "upload_delete" if sync_deletes else "upload"
+            else:
+                mode = "download_delete" if sync_deletes else "download"
             row["direction"] = direction
-            row["directionLabel"] = {
-                "both": "双向", "upload": "仅上传", "download": "仅下载"
-            }.get(direction, "双向")
+            row["directionLabel"] = FOLDER_SYNC_MODE_LABELS.get(mode, "双向同步")
+            row["mode"] = mode
+            row["modeLabel"] = FOLDER_SYNC_MODE_LABELS.get(mode, "双向同步")
+            allowed_mode = str(row.get("allowed_mode") or "all")
+            if allowed_mode not in ("all", "allow", "deny"):
+                allowed_mode = "all"
+            allowed_devices = [
+                str(item) for item in (row.get("allowed_devices") or []) if str(item)
+            ]
+            row["allowed_mode"] = allowed_mode
+            row["allowed_devices"] = allowed_devices
+            if allowed_mode == "allow":
+                row["policyLabel"] = f"仅允许 {len(allowed_devices)} 台"
+            elif allowed_mode == "deny":
+                row["policyLabel"] = f"禁止 {len(allowed_devices)} 台"
+            else:
+                row["policyLabel"] = "设备:全部"
             view.append(row)
         return view
 
@@ -2020,6 +2079,7 @@ class Backend(QObject):
             return False
         interval = int(getattr(self._manager, "folder_sync_interval_seconds", 15) or 15)
         updated = list(self._synced_folders)
+        policy = data.get("policy") if isinstance(data.get("policy"), dict) else {}
         updated.append({
             "folder_id": folder_id,
             "name": folder_name,
@@ -2028,6 +2088,8 @@ class Backend(QObject):
             "sync_deletes": False,
             "direction": "both",
             "interval_seconds": interval,
+            "allowed_mode": str(policy.get("mode") or "all"),
+            "allowed_devices": list(policy.get("devices") or []),
         })
         return self._apply_synced_folders(
             updated, f"已创建并加入同步目录，ID：{folder_id}"
@@ -2053,6 +2115,7 @@ class Backend(QObject):
             resp = requests.get(
                 f"{self._server_base_url()}/folder_sync/manifest/{folder_id}",
                 headers={"key": self._key},
+                params={"device": self._local_name},
                 timeout=(2, 5),
             )
         except requests.RequestException as exc:
@@ -2075,6 +2138,7 @@ class Backend(QObject):
         name = str(data.get("name") or Path(folder_path).name or folder_id)
         interval = int(getattr(self._manager, "folder_sync_interval_seconds", 15) or 15)
         updated = list(self._synced_folders)
+        policy = data.get("policy") if isinstance(data.get("policy"), dict) else {}
         updated.append({
             "folder_id": folder_id,
             "name": name,
@@ -2083,6 +2147,8 @@ class Backend(QObject):
             "sync_deletes": False,
             "direction": "both",
             "interval_seconds": interval,
+            "allowed_mode": str(policy.get("mode") or "all"),
+            "allowed_devices": list(policy.get("devices") or []),
         })
         return self._apply_synced_folders(updated, f"已加入同步目录「{name}」")
 
@@ -2110,6 +2176,116 @@ class Backend(QObject):
             else "已移除同步目录（本地文件保留；服务端目录未删除）"
         )
         return self._apply_synced_folders(updated, message)
+
+    @Slot(result=bool)
+    def clear_folder_sync_history(self):
+        root = Path(BASE_DIR) / "latest" / "folder_sync" / "history"
+        removed = 0
+        try:
+            if root.is_dir():
+                for path in root.glob("*.json"):
+                    try:
+                        path.unlink()
+                        removed += 1
+                    except OSError:
+                        continue
+        except OSError:
+            removed = 0
+        self._folder_sync_history = []
+        self.changed.emit()
+        self.toast.emit(
+            f"已清空同步记录（{removed} 个目录）" if removed else "同步记录已是空的"
+        )
+        return True
+
+    @Slot(str, int, result=bool)
+    def set_folder_sync_interval(self, folder_id, seconds):
+        folder_id = str(folder_id or "").strip()
+        try:
+            value = int(seconds)
+        except (TypeError, ValueError):
+            return False
+        value = max(5, min(3600, value))
+        updated = []
+        found = False
+        for item in self._synced_folders:
+            row = dict(item)
+            if row.get("folder_id") == folder_id:
+                row["interval_seconds"] = value
+                found = True
+            updated.append(row)
+        if not found:
+            return False
+        return self._apply_synced_folders(
+            updated, f"同步周期已设为 {self._format_interval(value)}"
+        )
+
+    @Slot(str, str, result=bool)
+    def set_folder_sync_mode(self, folder_id, mode):
+        folder_id = str(folder_id or "").strip()
+        mode = str(mode or "").strip()
+        spec = FOLDER_SYNC_MODE_SPECS.get(mode)
+        if spec is None:
+            return False
+        direction, sync_deletes = spec
+        updated = []
+        found = False
+        for item in self._synced_folders:
+            row = dict(item)
+            if row.get("folder_id") == folder_id:
+                row["direction"] = direction
+                row["sync_deletes"] = bool(sync_deletes)
+                found = True
+            updated.append(row)
+        if not found:
+            return False
+        label = FOLDER_SYNC_MODE_LABELS.get(mode, mode)
+        return self._apply_synced_folders(updated, f"同步模式已设为：{label}")
+
+    @Slot(str, str, "QVariantList", result=bool)
+    def set_folder_sync_policy(self, folder_id, mode, devices):
+        folder_id = str(folder_id or "").strip()
+        mode = str(mode or "all").strip().lower()
+        if mode not in ("all", "allow", "deny"):
+            return False
+        cleaned = []
+        for item in (devices or []):
+            name = str(item or "").strip()[:80]
+            if name and name not in cleaned:
+                cleaned.append(name)
+        if self.demo:
+            self.toast.emit("演示模式：未修改目录设备策略")
+            return False
+        try:
+            resp = requests.put(
+                f"{self._server_base_url()}/folder_sync/folders/{folder_id}/policy",
+                headers={"key": self._key},
+                json={"mode": mode, "devices": [] if mode == "all" else cleaned},
+                timeout=(2, 5),
+            )
+        except requests.RequestException as exc:
+            self.toast.emit(f"修改设备策略失败：{exc}")
+            return False
+        if resp.status_code != 200:
+            self.toast.emit(f"修改设备策略失败（HTTP {resp.status_code}）")
+            return False
+        updated = []
+        found = False
+        for item in self._synced_folders:
+            row = dict(item)
+            if row.get("folder_id") == folder_id:
+                row["allowed_mode"] = mode
+                row["allowed_devices"] = [] if mode == "all" else cleaned
+                found = True
+            updated.append(row)
+        if not found:
+            return False
+        label = {
+            "all": "全部设备可访问",
+            "allow": f"仅允许 {len(cleaned)} 台设备",
+            "deny": f"禁止 {len(cleaned)} 台设备",
+        }[mode]
+        return self._apply_synced_folders(updated, f"目录设备策略已更新：{label}")
 
     @Slot(str, bool, result=bool)
     def toggle_folder_sync(self, folder_id, enabled):

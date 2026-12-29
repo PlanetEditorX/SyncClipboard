@@ -541,7 +541,7 @@ class FolderSyncEngine:
         return f"{self.base_url}/folder_sync/blob/{self.folder_id}/{sha256}"
 
     def fetch_manifest(self, since=None):
-        params = {}
+        params = {"device": self.device}
         if since is not None:
             params["since"] = str(since)
         resp = self.session.get(
@@ -576,6 +576,7 @@ class FolderSyncEngine:
             data = _ProgressReader(fh, total, progress) if progress else fh
             resp = self.session.put(
                 self._blob_url(sha256), data=data, headers=self._headers(),
+                params={"device": self.device},
                 timeout=TRANSFER_TIMEOUT,
             )
         if resp.status_code != 200:
@@ -598,6 +599,7 @@ class FolderSyncEngine:
             digest = hashlib.sha256()
             with self.session.get(
                 self._blob_url(sha256), headers=self._headers(), stream=True,
+                params={"device": self.device},
                 timeout=TRANSFER_TIMEOUT,
             ) as resp:
                 if resp.status_code != 200:
@@ -732,6 +734,12 @@ class FolderSyncEngine:
         if not items:
             return
         truncated = len(items) > HISTORY_MAX_ITEMS
+        transferred_bytes = sum(
+            int(item.get("size") or 0) for item in plan["pulls"]
+        ) + sum(
+            int(item.get("size") or 0) for item in plan["pushes"]
+            if not item.get("skip_upload")
+        )
         event = {
             "time": datetime.now().isoformat(timespec="seconds"),
             "folder_id": self.folder_id,
@@ -746,6 +754,7 @@ class FolderSyncEngine:
             "deleted_remote": len(plan["deletes_remote"]),
             "conflicts": len(plan["conflicts"]),
             "attempts": int(attempts),
+            "bytes": int(transferred_bytes),
             "items": items[:HISTORY_MAX_ITEMS],
             "items_truncated": truncated,
         }
@@ -765,6 +774,7 @@ class FolderSyncEngine:
             "deleted_local": 0,
             "deleted_remote": 0,
             "conflicts": 0,
+            "bytes": 0,
             "error": str(message or "")[:300],
             "items": [],
         })

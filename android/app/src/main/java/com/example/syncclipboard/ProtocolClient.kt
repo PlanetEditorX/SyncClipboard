@@ -76,7 +76,10 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
     fun folderManifest(folderId: String, since: Long? = null): JSONObject {
         val endpoint = Uri.parse(config.endpoint("/folder_sync/manifest/$folderId"))
             .buildUpon()
-            .apply { if (since != null) appendQueryParameter("since", since.toString()) }
+            .apply {
+                appendQueryParameter("device", config.deviceName)
+                if (since != null) appendQueryParameter("since", since.toString())
+            }
             .build()
             .toString()
         val connection = open(endpoint, "GET", mapOf("key" to config.secret))
@@ -113,7 +116,11 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
         length: Long,
         openInput: () -> java.io.InputStream,
     ): HttpResult {
-        val url = config.endpoint("/folder_sync/blob/$folderId/$sha256")
+        val url = Uri.parse(config.endpoint("/folder_sync/blob/$folderId/$sha256"))
+            .buildUpon()
+            .appendQueryParameter("device", config.deviceName)
+            .build()
+            .toString()
         val connection = open(url, "PUT", mapOf("key" to config.secret))
         connection.readTimeout = 10 * 60_000
         return try {
@@ -147,7 +154,11 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
         sha256: String,
         sink: java.io.OutputStream,
     ) {
-        val url = config.endpoint("/folder_sync/blob/$folderId/$sha256")
+        val url = Uri.parse(config.endpoint("/folder_sync/blob/$folderId/$sha256"))
+            .buildUpon()
+            .appendQueryParameter("device", config.deviceName)
+            .build()
+            .toString()
         val connection = open(url, "GET", mapOf("key" to config.secret))
         connection.readTimeout = 10 * 60_000
         try {

@@ -25,6 +25,16 @@ data class AndroidFolderEntry(
             "download" -> "仅下载"
             else -> "双向"
         }
+
+    val modeLabel: String
+        get() = when {
+            direction == "both" && syncDeletes -> "双向带删除"
+            direction == "both" -> "双向同步"
+            direction == "upload" && syncDeletes -> "推送带删除"
+            direction == "upload" -> "增量推送"
+            direction == "download" && syncDeletes -> "拉取带删除"
+            else -> "增量拉取"
+        }
 }
 
 object AndroidFolderStore {

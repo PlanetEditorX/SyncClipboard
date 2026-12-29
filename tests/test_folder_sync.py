@@ -35,6 +35,7 @@ from gui.config_manager import ConfigManager
 from server.api import flask_app
 from server.core.folder_sync import (
     BlobHashError,
+    FolderAccessDenied,
     FolderNotFound,
     FolderSyncStore,
     InvalidChange,
@@ -350,6 +351,61 @@ class FolderSyncStoreTest(unittest.TestCase):
         }])
         self.assertEqual(final["status"], "ok")
         self.assertEqual(store.get_folder(folder_id)["total_bytes"], 10)
+
+    def test_device_policy_allow_and_deny(self):
+        folder_id = self.store.create_folder("策略", "A")["folder_id"]
+        sha, _ = self._save_blob(folder_id, b"data")
+
+        self.store.set_policy(folder_id, "allow", ["PC-A"])
+        self.assertEqual(self.store.manifest(folder_id, device="PC-A")["revision"], 0)
+        with self.assertRaises(FolderAccessDenied):
+            self.store.manifest(folder_id, device="PC-B")
+        with self.assertRaises(FolderAccessDenied):
+            self.store.manifest(folder_id)
+        with self.assertRaises(FolderAccessDenied):
+            self.store.blob_path(folder_id, sha, device="PC-B")
+        with self.assertRaises(FolderAccessDenied):
+            self.store.commit(folder_id, "PC-B", 0, [{
+                "op": "put", "path": "a.txt", "sha256": sha,
+                "size": 4, "mtime_ns": 1,
+            }])
+
+        self.store.set_policy(folder_id, "deny", ["PC-B"])
+        self.store.manifest(folder_id, device="PC-A")
+        self.store.manifest(folder_id, device="PC-C")
+        with self.assertRaises(FolderAccessDenied):
+            self.store.manifest(folder_id, device="PC-B")
+
+        self.store.set_policy(folder_id, "all", [])
+        self.store.manifest(folder_id, device="PC-B")
+        self.store.manifest(folder_id)
+
+    def test_ios_changes_and_ack_are_incremental(self):
+        folder_id = self.store.create_folder("iOS", "A")["folder_id"]
+        sha1, _ = self._save_blob(folder_id, b"one")
+        self.store.commit(folder_id, "A", 0, [{
+            "op": "put", "path": "a.txt", "sha256": sha1,
+            "size": 3, "mtime_ns": 1,
+        }])
+        first = self.store.ios_changes(folder_id, "iPhone")
+        self.assertTrue(first["full"])
+        self.assertEqual([e["path"] for e in first["entries"]], ["a.txt"])
+        self.store.ios_ack(folder_id, "iPhone", first["revision"])
+
+        second = self.store.ios_changes(folder_id, "iPhone")
+        self.assertFalse(second["full"])
+        self.assertEqual(second["entries"], [])
+
+        sha2, _ = self._save_blob(folder_id, b"two")
+        self.store.commit(folder_id, "A", 1, [{
+            "op": "put", "path": "b.txt", "sha256": sha2,
+            "size": 3, "mtime_ns": 2,
+        }])
+        self.store.commit(folder_id, "A", 2, [{"op": "delete", "path": "a.txt"}])
+        third = self.store.ios_changes(folder_id, "iPhone")
+        self.assertFalse(third["full"])
+        self.assertEqual([e["path"] for e in third["entries"]], ["b.txt"])
+        self.assertEqual(third["deleted_paths"], ["a.txt"])
 
     def test_blob_capacity_rejects_and_prunes_unreferenced(self):
         import io

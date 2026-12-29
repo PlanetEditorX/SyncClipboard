@@ -42,6 +42,10 @@ class FolderNotFound(FolderSyncError):
     pass
 
 
+class FolderAccessDenied(FolderSyncError):
+    pass
+
+
 class InvalidChange(FolderSyncError):
     pass
 
@@ -104,6 +108,31 @@ class FolderSyncStore:
             raise FolderNotFound("同步目录不存在")
         return folder
 
+    @staticmethod
+    def _policy(folder):
+        raw = folder.get("policy") if isinstance(folder.get("policy"), dict) else {}
+        mode = str(raw.get("mode") or "all")
+        if mode not in ("all", "allow", "deny"):
+            mode = "all"
+        devices = [
+            str(item).strip() for item in (raw.get("devices") or [])
+            if str(item).strip()
+        ]
+        return {"mode": mode, "devices": devices[:200]}
+
+    @classmethod
+    def _device_allowed(cls, folder, device):
+        policy = cls._policy(folder)
+        mode = policy["mode"]
+        if mode == "all":
+            return True
+        name = str(device or "").strip()
+        if not name:
+            return False
+        if mode == "allow":
+            return name in policy["devices"]
+        return name not in policy["devices"]
+
     def _summary(self, folder):
         entries = folder.get("entries") or {}
         alive = 0
@@ -120,6 +149,7 @@ class FolderSyncStore:
             "entry_count": alive,
             "total_bytes": total_bytes,
             "quota_bytes": self.max_folder_bytes,
+            "policy": self._policy(folder),
             "created_by": folder.get("created_by", ""),
             "created_at": folder.get("created_at", ""),
         }
@@ -150,6 +180,7 @@ class FolderSyncStore:
                 "created_at": _now_iso(),
                 "revision": 0,
                 "entries": {},
+                "policy": {"mode": "all", "devices": []},
             }
             self._data["folders"][folder_id] = folder
             self._save_locked()
@@ -178,10 +209,35 @@ class FolderSyncStore:
                 return True
             return False
 
-    def manifest(self, folder_id, since=None):
+    def set_policy(self, folder_id, mode, devices=None):
+        mode = str(mode or "all").strip().lower()
+        if mode not in ("all", "allow", "deny"):
+            raise InvalidChange("未知的设备策略")
+        cleaned = []
+        seen = set()
+        for item in devices or []:
+            name = str(item or "").strip()[:80]
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            cleaned.append(name)
+        with self._lock:
+            folder = self._folder_locked(folder_id)
+            policy = self._policy(folder)
+            policy["mode"] = mode
+            policy["devices"] = [] if mode == "all" else cleaned
+            folder["policy"] = policy
+            self._save_locked()
+            logger.info("更新同步目录设备策略: %s mode=%s devices=%s",
+                        folder_id, mode, len(policy["devices"]))
+            return self._summary(folder)
+
+    def manifest(self, folder_id, since=None, device=None):
         """返回清单；since 为 None/非法/超出当前 revision 时返回全量。"""
         with self._lock:
             folder = self._folder_locked(folder_id)
+            if not self._device_allowed(folder, device):
+                raise FolderAccessDenied("设备不在该同步目录的允许范围内")
             revision = int(folder.get("revision", 0))
             entries = folder.get("entries") or {}
             parsed_since = self._parse_since(since, revision)
@@ -205,7 +261,61 @@ class FolderSyncStore:
                 "full": full,
                 "entries": result_entries,
                 "removed_count": removed_count,
+                "policy": self._policy(folder),
             }
+
+    def ios_changes(self, folder_id, device):
+        """iOS 快捷指令增量拉取：按设备记录上次确认的 revision。"""
+        with self._lock:
+            folder = self._folder_locked(folder_id)
+            if not self._device_allowed(folder, device):
+                raise FolderAccessDenied("设备不在该同步目录的允许范围内")
+            name = str(device or "").strip()
+            if not name:
+                raise InvalidChange("缺少设备名称")
+            revision = int(folder.get("revision", 0))
+            sync_map = folder.get("ios_sync") if isinstance(folder.get("ios_sync"), dict) else {}
+            prev = sync_map.get(name)
+            full = not isinstance(prev, int) or prev < 0 or prev > revision
+            entries = folder.get("entries") or {}
+            result_entries = []
+            deleted_paths = []
+            for path in sorted(entries):
+                entry = entries[path]
+                entry_rev = int(entry.get("rev", 0))
+                if not full and entry_rev <= prev:
+                    continue
+                if entry.get("deleted"):
+                    if not full:
+                        deleted_paths.append(path)
+                    continue
+                result_entries.append(self._copy_entry(path, entry))
+            return {
+                "folder_id": folder["folder_id"],
+                "name": folder.get("name", ""),
+                "revision": revision,
+                "full": full,
+                "entries": result_entries,
+                "deleted_paths": deleted_paths,
+                "policy": self._policy(folder),
+            }
+
+    def ios_ack(self, folder_id, device, revision):
+        with self._lock:
+            folder = self._folder_locked(folder_id)
+            if not self._device_allowed(folder, device):
+                raise FolderAccessDenied("设备不在该同步目录的允许范围内")
+            name = str(device or "").strip()
+            if not name:
+                raise InvalidChange("缺少设备名称")
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                raise InvalidChange("revision 必须是整数")
+            current = int(folder.get("revision", 0))
+            sync_map = folder.get("ios_sync") if isinstance(folder.get("ios_sync"), dict) else {}
+            sync_map[name] = max(0, min(revision, current))
+            folder["ios_sync"] = sync_map
+            self._save_locked()
+            return {"status": "ok", "revision": sync_map[name]}
 
     @staticmethod
     def _parse_since(since, revision):
@@ -224,20 +334,24 @@ class FolderSyncStore:
     def _blob_dir(self, sha256):
         return self.blobs_dir / sha256[:2]
 
-    def blob_path(self, folder_id, sha256):
+    def blob_path(self, folder_id, sha256, device=None):
         if not is_valid_sha256(sha256):
             return None
         with self._lock:
-            self._folder_locked(folder_id)
+            folder = self._folder_locked(folder_id)
+            if not self._device_allowed(folder, device):
+                raise FolderAccessDenied("设备不在该同步目录的允许范围内")
         path = self._blob_dir(sha256) / sha256
         return path if path.is_file() else None
 
-    def put_blob(self, folder_id, sha256, stream, max_bytes=None):
+    def put_blob(self, folder_id, sha256, stream, max_bytes=None, device=None):
         """流式接收 blob，校验哈希与大小后原子落盘。返回 (size, existed)。"""
         if not is_valid_sha256(sha256):
             raise InvalidChange("sha256 格式不合法")
         with self._lock:
-            self._folder_locked(folder_id)
+            folder = self._folder_locked(folder_id)
+            if not self._device_allowed(folder, device):
+                raise FolderAccessDenied("设备不在该同步目录的允许范围内")
             self._prune_blobs_locked(self.prune_grace_seconds)
             existing_blob_bytes = self._blob_total_bytes_locked()
         limit = self.max_file_bytes if max_bytes is None else int(max_bytes)
@@ -306,6 +420,8 @@ class FolderSyncStore:
         prepared = self._prepare_changes(changes)
         with self._lock:
             folder = self._folder_locked(folder_id)
+            if not self._device_allowed(folder, device):
+                raise FolderAccessDenied("设备不在该同步目录的允许范围内")
             revision = int(folder.get("revision", 0))
             if base_revision != revision:
                 return self._conflict_payload(folder, base_revision)

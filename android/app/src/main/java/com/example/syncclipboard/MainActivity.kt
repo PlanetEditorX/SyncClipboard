@@ -480,15 +480,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cycleFolderSyncDirection(folderId: String) {
+        val order = listOf(
+            Triple("both", false, 0),
+            Triple("upload", false, 1),
+            Triple("download", false, 2),
+            Triple("upload", true, 3),
+            Triple("download", true, 4),
+            Triple("both", true, 5),
+        )
         val updated = folderSyncEntries.map { entry ->
             if (entry.folderId != folderId) entry
             else {
-                val next = when (entry.direction) {
-                    "both" -> "upload"
-                    "upload" -> "download"
-                    else -> "both"
+                val current = order.indexOfFirst {
+                    it.first == entry.direction && it.second == entry.syncDeletes
                 }
-                entry.copy(direction = next)
+                val next = order[(current + 1).mod(order.size)]
+                entry.copy(direction = next.first, syncDeletes = next.second)
             }
         }
         AndroidFolderStore.save(this, updated)
@@ -862,7 +869,7 @@ private fun SyncClipboardScreen(
                                 }
                             }
                             Text(
-                                text = "${entry.directionLabel} · ${if (entry.enabled) "运行中" else "已暂停"}",
+                                text = "${entry.modeLabel} · ${if (entry.enabled) "运行中" else "已暂停"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -870,7 +877,7 @@ private fun SyncClipboardScreen(
                                 OutlinedButton(
                                     onClick = { onCycleFolderSyncDirection(entry.folderId) },
                                 ) {
-                                    Text(entry.directionLabel)
+                                    Text(entry.modeLabel)
                                 }
                                 OutlinedButton(
                                     onClick = { onToggleFolderSyncEntry(entry.folderId, !entry.enabled) },

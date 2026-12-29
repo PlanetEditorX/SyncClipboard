@@ -1,20 +1,26 @@
 # -*- coding: utf-8 -*-
 """生成「目录同步」快捷指令的 plist。
 
-把电脑端「持续同步目录」里某个目录（fs_...）一次性同步到手机本地：
-    配置词典 → GET /folder_sync/manifest/<目录ID>
-      → 逐条下载 /folder_sync/blob/<目录ID>/<sha256>
+把电脑端「持续同步目录」里某个目录（fs_...）同步到手机本地：
+    配置词典 → GET /folder_sync/ios/changes/<目录ID>?device=...
+      （首次全量；之后按服务端记录的设备 revision 只拉新增/修改）
+      → 逐条下载 /folder_sync/blob/<目录ID>/<sha256>?device=...
       → 按清单里的相对路径写入「下载」（可用「根子路径」加前缀）
+      → POST /folder_sync/ios/ack 确认 revision
 
-只做单向拉取（电脑 → 手机），同步一次后结束；不修改服务端清单。
+只做单向拉取（电脑 → 手机），同步一次后结束；不修改服务端文件清单，
+也不会上传手机侧的修改/删除（iOS 快捷指令无法可靠扫描本地目录）。
 
 配置词典（导入后可在快捷指令里直接改）
 -------------------------------------
     协议 / 主机 / 端口   拼成 http://主机:端口
     密钥                请求头 key，与电脑端一致
     目录ID              电脑端持续同步目录卡片里的 fs_... ID
+    设备                设备名称，用于目录黑白名单校验（与客户端管理里的名字一致）
+    模式                增量拉取 / 全量拉取
     根子路径            落盘路径前缀。留空 = 直接存进「下载」
-    调试                开 = 把过程 POST 到 /ios_log；关 = 只弹进度通知
+    通知                关 / 静默 / 开（开 = 带提示音；静默 = 仅横幅无声音）
+    调试                开 = 把过程 POST 到 /ios_log；关 = 不发日志
 
 构建
 ----
@@ -40,13 +46,16 @@ REPEAT_ITEM = 'Repeat Item'
 b = SC()
 PROTO, HOST, PORT, KEY = '协议', '主机', '端口', '密钥'
 FOLDER_ID = '目录ID'
+DEVICE = '设备'
+MODE = '模式'
 ROOT_SUB = '根子路径'
+NOTIFY = '通知'
 DEBUG = '调试'
 
 b.comment('SyncClipboard 目录同步（电脑持续同步目录 → 手机「下载」）\n'
-          '配置：协议 / 主机 / 端口 / 密钥 / 目录ID / 根子路径 / 调试\n'
-          '按电脑端 /folder_sync/manifest 清单逐文件下载，保留子目录结构\n'
-          '只拉取一次，结束后不常驻；文件默认存入「下载」，可在「存储到文件」动作里改目标文件夹')
+          '配置：协议 / 主机 / 端口 / 密钥 / 目录ID / 设备 / 模式 / 根子路径 / 通知 / 调试\n'
+          '默认增量拉取：首次全量，之后只下载新增/修改的文件\n'
+          '只拉取一次，结束后不常驻；不支持上传或删除手机本地文件')
 
 cfg = b.dictionary([
     (PROTO, 'http'),
@@ -54,7 +63,10 @@ cfg = b.dictionary([
     (PORT, '8000'),
     (KEY, '123456'),
     (FOLDER_ID, ''),
+    (DEVICE, '我的iPhone'),
+    (MODE, '增量拉取'),
     (ROOT_SUB, ''),
+    (NOTIFY, '静默'),
     (DEBUG, '关'),
 ], out_name='配置')
 
@@ -64,18 +76,32 @@ b.setvar('服务器', act_out(b.text([
     act_out(cfg, '配置', dkey(PORT)),
 ]), '文本'))
 b.setvar('目录ID', act_out(cfg, '配置', dkey(FOLDER_ID)))
+b.setvar('设备', act_out(cfg, '配置', dkey(DEVICE)))
+b.setvar('设备编码', act_out(b.urlencode(var('设备')), 'URL编码后的文本'))
 
 
 def key_header():
     return [('key', act_out(cfg, '配置', dkey(KEY)))]
 
 
+def notify(parts):
+    """通知模式：关 = 不弹；静默 = 无声音；开 = 带提示音。"""
+    mode = act_out(cfg, '配置', dkey(NOTIFY))
+    g_off = b.if_(mode, IS, '关')
+    b.else_(g_off)
+    g_sound = b.if_(act_out(cfg, '配置', dkey(NOTIFY)), IS, '开')
+    b.notify(parts, sound=True)
+    b.else_(g_sound)
+    b.notify(parts, sound=False)
+    b.endif(g_sound)
+    b.endif(g_off)
+
+
 def save_confirmed(subject, label_parts, dest=None):
     saved = b.save_to_folder(subject, dest=dest)
     g_ok = b.if_(saved, 100)
-    b.notify(['已保存 ', *label_parts])
     b.else_(g_ok)
-    b.notify(['保存失败：', *label_parts, '（文件没写进「下载」）'])
+    notify(['保存失败：', *label_parts, '（文件没写进「下载」）'])
     b.endif(g_ok)
 
 
@@ -99,21 +125,34 @@ def log_push():
 
 # ---- 0 检查目录 ID ---------------------------------------------------------
 g_no_id = b.if_(var('目录ID'), 101)
-b.notify(['请先在快捷指令「配置」里填写电脑端的同步目录 ID（fs_…）'])
+notify(['请先在快捷指令「配置」里填写电脑端的同步目录 ID（fs_…）'])
 b.exit()
 b.endif(g_no_id)
 
-# ---- 1 拉取目录清单 -------------------------------------------------------
-b.comment('1. 获取目录清单（全量，只含未删除条目）')
-manifest_url = b.text([var('服务器'), '/folder_sync/manifest/', var('目录ID')])
-listing = b.get(act_out(manifest_url, '文本'), headers=key_header())
-b.setvar('清单', listing)
-log(['获取目录清单'])
+# ---- 1 拉取目录清单（增量或全量） -----------------------------------------
+b.comment('1. 获取目录清单：增量模式走 /ios/changes，全量模式走 /manifest')
+log(['开始同步目录 ', var('目录ID'), ' ｜ 设备 ', var('设备')])
 log_push()
 
+g_full_mode = b.if_(act_out(cfg, '配置', dkey(MODE)), IS, '全量拉取')
+full_url = b.text([
+    var('服务器'), '/folder_sync/manifest/', var('目录ID'),
+    '?device=', var('设备编码'),
+])
+b.setvar('清单', b.get(act_out(full_url, '文本'), headers=key_header()))
+b.else_(g_full_mode)
+changes_url = b.text([
+    var('服务器'), '/folder_sync/ios/changes/', var('目录ID'),
+    '?device=', var('设备编码'),
+])
+b.setvar('清单', b.get(act_out(changes_url, '文本'), headers=key_header()))
+b.endif(g_full_mode)
+
+listing = var('清单')
 g_ok = b.if_(pick(listing, 'status'), IS, 'ok')
 b.else_(g_ok)
-b.notify(['目录同步失败：', pick(listing, 'message'), '\n请检查目录 ID 与服务器密钥'])
+notify(['目录同步失败：', pick(listing, 'message'),
+        '\n请检查目录 ID、设备策略与服务器密钥'])
 log(['清单失败：', pick(listing, 'message')])
 log_push()
 b.exit()
@@ -122,8 +161,11 @@ b.endif(g_ok)
 b.setvar('目录名', pick(listing, 'name'))
 b.setvar('清单条目', pick(listing, 'entries'))
 b.setvar('文件数', act_out(b.count(var('清单条目')), '计数'))
-b.notify(['开始同步目录 ', var('目录名'), '：共 ', var('文件数'), ' 个文件'])
-log(['目录 ', var('目录名'), ' ｜ 版本 ', pick(listing, 'revision'), ' ｜ 文件数 ', var('文件数')])
+b.setvar('删除数', act_out(b.count(pick(listing, 'deleted_paths')), '计数'))
+notify(['开始同步目录 ', var('目录名'), '：', var('文件数'), ' 个文件'])
+log(['目录 ', var('目录名'), ' ｜ 版本 ', pick(listing, 'revision'),
+     ' ｜ 全量 ', pick(listing, 'full'), ' ｜ 文件数 ', var('文件数'),
+     ' ｜ 远端删除 ', var('删除数')])
 log_push()
 
 g_has_entries = b.if_(var('清单条目'), 100)
@@ -132,10 +174,10 @@ g_each = b.repeat_each(var('清单条目'))
 entry_path = var(REPEAT_ITEM, dkey('path'))
 entry_sha = var(REPEAT_ITEM, dkey('sha256'))
 log(['· 下载 ', entry_path, ' (', entry_sha, ')'])
-b.notify(['正在下载：', entry_path])
 
 blob_url = b.text([
     var('服务器'), '/folder_sync/blob/', var('目录ID'), '/', entry_sha,
+    '?device=', var('设备编码'),
 ])
 blob = b.get(act_out(blob_url, '文本'), headers=key_header())
 save_confirmed(blob, [entry_path], dest=[
@@ -146,8 +188,16 @@ b.end_repeat(g_each, each=True)
 
 b.notify(['同步完成：', var('文件数'), ' 个文件已存入「下载」'])
 b.else_(g_has_entries)
-b.notify(['目录是空的：', var('目录名')])
+notify(['目录已是最新：', var('目录名')])
 b.endif(g_has_entries)
+
+# ---- 2 确认 revision（下次只拉变化） --------------------------------------
+ack_url = b.text([var('服务器'), '/folder_sync/ios/ack'])
+b.post_json(act_out(ack_url, '文本'), headers=key_header(), body=[
+    ('folder_id', var('目录ID')),
+    ('device', var('设备')),
+    ('revision', pick(listing, 'revision')),
+])
 
 g_dbg_file = _debug_on()
 b.save_to_folder(var('日志'), dest=['SyncClipboard-目录同步-调试.log'])

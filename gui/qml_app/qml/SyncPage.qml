@@ -13,6 +13,34 @@ Item {
     property string draftTtl: "30"
     property string draftDownloadLimit: "1"
     property bool draftNotify: true
+    property bool policyOpen: false
+    property string policyFolderId: ""
+    property string policyFolderName: ""
+    property string policyMode: "all"
+    property var policyDevices: []
+
+    function openPolicy(row) {
+        policyFolderId = row.folder_id || ""
+        policyFolderName = row.name || row.folder_id || ""
+        policyMode = row.allowed_mode || "all"
+        policyDevices = (row.allowed_devices || []).slice()
+        policyOpen = true
+    }
+
+    function togglePolicyDevice(name) {
+        var list = (policyDevices || []).slice()
+        var index = list.indexOf(name)
+        if (index >= 0) list.splice(index, 1)
+        else list.push(name)
+        policyDevices = list
+    }
+
+    function savePolicy() {
+        if (backend && policyFolderId) {
+            backend.set_folder_sync_policy(policyFolderId, policyMode, policyDevices || [])
+        }
+        policyOpen = false
+    }
 
     property bool dirty: edited || (backend ? backend.syncDirty : false)
 
@@ -27,6 +55,14 @@ Item {
         draftNotify = backend.notifyRemotePush
     }
 
+    function formatBytes(value) {
+        var size = Number(value || 0)
+        if (size >= 1024 * 1024 * 1024) return (size / (1024 * 1024 * 1024)).toFixed(2) + " GB"
+        if (size >= 1024 * 1024) return (size / (1024 * 1024)).toFixed(1) + " MB"
+        if (size >= 1024) return Math.round(size / 1024) + " KB"
+        return Math.round(size) + " B"
+    }
+
     function historySummary(entry) {
         if (entry.error) return "同步失败：" + entry.error
         var parts = []
@@ -36,6 +72,7 @@ Item {
         if (entry.deleted_local) parts.push("移入回收站 " + entry.deleted_local)
         if (entry.deleted_remote) parts.push("删除远端 " + entry.deleted_remote)
         if (entry.conflicts) parts.push("冲突 " + entry.conflicts)
+        if (entry.bytes) parts.push("流量 " + formatBytes(entry.bytes))
         return parts.join(" / ") || "已同步"
     }
 
@@ -450,7 +487,7 @@ Item {
                             border.color: theme.border
                             Column {
                                 x: 12
-                                width: parent.width - 378
+                                width: parent.width - 520
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 3
                                 Row {
@@ -541,6 +578,23 @@ Item {
                                 anchors.verticalCenter: parent.verticalCenter
                                 spacing: 6
                                 Rectangle {
+                                    width: 58; height: 28; radius: 8
+                                    color: theme.card
+                                    border.width: 1; border.color: theme.border
+                                    Text { anchors.centerIn: parent; text: modelData.intervalLabel || "15秒"; color: theme.accentStrong; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (!page.backend) return
+                                            var presets = [15, 30, 60, 300, 900]
+                                            var current = Number(modelData.interval_seconds || 15)
+                                            var index = presets.indexOf(current)
+                                            var next = presets[(index + 1) % presets.length]
+                                            page.backend.set_folder_sync_interval(modelData.folder_id, next)
+                                        }
+                                    }
+                                }
+                                Rectangle {
                                     width: 64; height: 28; radius: 8
                                     color: theme.card
                                     border.width: 1; border.color: theme.border
@@ -551,28 +605,29 @@ Item {
                                     }
                                 }
                                 Rectangle {
-                                    width: 64; height: 28; radius: 8
+                                    width: 88; height: 28; radius: 8
                                     color: theme.card
                                     border.width: 1; border.color: theme.border
-                                    Text { anchors.centerIn: parent; text: modelData.sync_deletes ? "删传播:开" : "删传播:关"; color: modelData.sync_deletes ? theme.orange : theme.muted; font.pixelSize: 10; font.family: theme.fontFamily }
-                                    MouseArea {
-                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                                        onClicked: if (page.backend) page.backend.set_folder_sync_deletes(modelData.folder_id, !modelData.sync_deletes)
-                                    }
-                                }
-                                Rectangle {
-                                    width: 72; height: 28; radius: 8
-                                    color: theme.card
-                                    border.width: 1; border.color: theme.border
-                                    Text { anchors.centerIn: parent; text: modelData.directionLabel || "双向"; color: theme.accentStrong; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    Text { anchors.centerIn: parent; text: modelData.modeLabel || "双向同步"; color: theme.accentStrong; font.pixelSize: 10; font.family: theme.fontFamily }
                                     MouseArea {
                                         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             if (!page.backend) return
-                                            var next = modelData.direction === "both" ? "upload"
-                                                : (modelData.direction === "upload" ? "download" : "both")
-                                            page.backend.set_folder_sync_direction(modelData.folder_id, next)
+                                            var modes = ["both", "upload", "download", "upload_delete", "download_delete", "both_delete"]
+                                            var index = modes.indexOf(modelData.mode || "both")
+                                            var next = modes[(index + 1) % modes.length]
+                                            page.backend.set_folder_sync_mode(modelData.folder_id, next)
                                         }
+                                    }
+                                }
+                                Rectangle {
+                                    width: 82; height: 28; radius: 8
+                                    color: theme.card
+                                    border.width: 1; border.color: theme.border
+                                    Text { anchors.centerIn: parent; text: modelData.policyLabel || "设备:全部"; color: theme.muted; font.pixelSize: 10; font.family: theme.fontFamily }
+                                    MouseArea {
+                                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: page.openPolicy(modelData)
                                     }
                                 }
                                 Rectangle {
@@ -640,13 +695,27 @@ Item {
                             }
                         }
                     }
-                    Text {
+                    Row {
+                        spacing: 8
                         visible: (page.backend ? page.backend.folderSyncHistory.length : 0) > 0
-                        text: "最近同步记录"
-                        color: theme.text
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        font.family: theme.fontFamily
+                        Text {
+                            text: "最近同步记录"
+                            color: theme.text
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            font.family: theme.fontFamily
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Rectangle {
+                            width: 68; height: 22; radius: 6
+                            color: theme.cardAlt
+                            border.width: 1; border.color: theme.border
+                            Text { anchors.centerIn: parent; text: "清空记录"; color: theme.muted; font.pixelSize: 10; font.family: theme.fontFamily }
+                            MouseArea {
+                                anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                onClicked: if (page.backend) page.backend.clear_folder_sync_history()
+                            }
+                        }
                     }
                     Repeater {
                         model: page.backend ? page.backend.folderSyncHistory.slice(0, 8) : []
@@ -666,7 +735,8 @@ Item {
                                     width: parent.width
                                     elide: Text.ElideRight
                                     text: (modelData.time || "") + " · " +
-                                        (modelData.name || modelData.folder_id || "") + " · " +
+                                        (modelData.name || modelData.folder_id || "") +
+                                        (modelData.device ? " · " + modelData.device : "") + " · " +
                                         page.historySummary(modelData)
                                     color: modelData.error ? theme.orange : theme.text
                                     font.pixelSize: 11
@@ -745,6 +815,148 @@ Item {
                     font.pixelSize: 11
                     font.family: theme.fontFamily
                     wrapMode: Text.WordWrap
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: page.policyOpen
+        anchors.fill: parent
+        color: "#80000000"
+        z: 100
+        MouseArea { anchors.fill: parent; onClicked: page.policyOpen = false }
+        Rectangle {
+            width: 440
+            height: 430
+            anchors.centerIn: parent
+            radius: 16
+            color: theme.card
+            border.width: 1
+            border.color: theme.border
+            MouseArea { anchors.fill: parent }
+            Column {
+                x: 18
+                y: 16
+                width: parent.width - 36
+                spacing: 10
+                Text {
+                    text: "目录设备策略 · " + (page.policyFolderName || page.policyFolderId)
+                    color: theme.text
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    font.family: theme.fontFamily
+                }
+                Text {
+                    text: "控制允许哪些设备访问该同步目录（电脑、安卓、iOS 快捷指令均携带设备名校验）"
+                    width: parent.width
+                    color: theme.muted
+                    font.pixelSize: 10
+                    font.family: theme.fontFamily
+                    wrapMode: Text.WordWrap
+                }
+                Row {
+                    spacing: 8
+                    Rectangle {
+                        width: 74; height: 30; radius: 8
+                        color: page.policyMode === "all" ? theme.accentSoft : theme.cardAlt
+                        border.width: 1; border.color: page.policyMode === "all" ? theme.accent : theme.border
+                        Text { anchors.centerIn: parent; text: "全部设备"; color: page.policyMode === "all" ? theme.accentStrong : theme.text; font.pixelSize: 11; font.family: theme.fontFamily }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.policyMode = "all" }
+                    }
+                    Rectangle {
+                        width: 74; height: 30; radius: 8
+                        color: page.policyMode === "allow" ? theme.accentSoft : theme.cardAlt
+                        border.width: 1; border.color: page.policyMode === "allow" ? theme.accent : theme.border
+                        Text { anchors.centerIn: parent; text: "仅允许"; color: page.policyMode === "allow" ? theme.accentStrong : theme.text; font.pixelSize: 11; font.family: theme.fontFamily }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.policyMode = "allow" }
+                    }
+                    Rectangle {
+                        width: 74; height: 30; radius: 8
+                        color: page.policyMode === "deny" ? theme.accentSoft : theme.cardAlt
+                        border.width: 1; border.color: page.policyMode === "deny" ? theme.accent : theme.border
+                        Text { anchors.centerIn: parent; text: "仅禁止"; color: page.policyMode === "deny" ? theme.accentStrong : theme.text; font.pixelSize: 11; font.family: theme.fontFamily }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.policyMode = "deny" }
+                    }
+                }
+                Text {
+                    visible: page.policyMode !== "all"
+                    text: "勾选设备（未勾选表示不限制/不禁止）："
+                    color: theme.muted
+                    font.pixelSize: 10
+                    font.family: theme.fontFamily
+                }
+                Rectangle {
+                    visible: page.policyMode !== "all"
+                    width: parent.width
+                    height: 190
+                    radius: 10
+                    color: theme.cardAlt
+                    border.width: 1
+                    border.color: theme.border
+                    clip: true
+                    Flickable {
+                        anchors.fill: parent
+                        contentHeight: deviceList.height + 16
+                        clip: true
+                        Column {
+                            id: deviceList
+                            x: 10
+                            y: 8
+                            width: parent.width - 20
+                            spacing: 4
+                            Repeater {
+                                model: page.backend ? page.backend.devices : []
+                                Rectangle {
+                                    width: deviceList.width
+                                    height: 32
+                                    radius: 8
+                                    color: (page.policyDevices || []).indexOf(modelData.name) >= 0 ? theme.accentSoft : "transparent"
+                                    Row {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 8
+                                        spacing: 8
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: 18
+                                            text: (page.policyDevices || []).indexOf(modelData.name) >= 0 ? "✓" : "○"
+                                            color: theme.accentStrong
+                                            font.pixelSize: 12
+                                            font.family: theme.fontFamily
+                                        }
+                                        Text {
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: modelData.name + (modelData.isServer ? "（本机服务器）" : "")
+                                            color: theme.text
+                                            font.pixelSize: 11
+                                            font.family: theme.fontFamily
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: page.togglePolicyDevice(modelData.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 8
+                    Rectangle {
+                        width: 68; height: 30; radius: 8
+                        color: theme.cardAlt; border.width: 1; border.color: theme.border
+                        Text { anchors.centerIn: parent; text: "取消"; color: theme.muted; font.pixelSize: 11; font.family: theme.fontFamily }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.policyOpen = false }
+                    }
+                    Rectangle {
+                        width: 68; height: 30; radius: 8
+                        color: theme.accent
+                        Text { anchors.centerIn: parent; text: "保存"; color: "#ffffff"; font.pixelSize: 11; font.weight: Font.DemiBold; font.family: theme.fontFamily }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: page.savePolicy() }
+                    }
                 }
             }
         }
