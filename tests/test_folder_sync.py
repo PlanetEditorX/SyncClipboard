@@ -634,6 +634,31 @@ class FolderSyncIntegrationTest(unittest.TestCase):
         target.write_bytes(data)
         return target
 
+    def test_engine_reports_progress_events(self):
+        engine = self._engine("PC-A", self.dir_a, self.root / "client_a")
+        events = []
+        engine.progress_callback = lambda folder_id, event: events.append(
+            (folder_id, dict(event))
+        )
+        self._write(self.dir_a, "progress.txt", b"hello-progress")
+        engine.sync_once()
+        phases = [event["phase"] for _, event in events]
+        self.assertIn("scanning", phases)
+        self.assertIn("manifest", phases)
+        self.assertIn("execute", phases)
+        self.assertIn("commit", phases)
+        uploads = [
+            event for _, event in events
+            if event.get("phase") == "execute" and event.get("action") == "upload"
+        ]
+        self.assertTrue(uploads)
+        done = uploads[-1]
+        self.assertEqual(done["path"], "progress.txt")
+        self.assertEqual(done["total"], 1)
+        self.assertEqual(done["done"], 1)
+        self.assertGreaterEqual(done["bytes_total"], 14)
+        self.assertEqual(done["bytes_done"], done["bytes_total"])
+
     def test_auth_is_required(self):
         resp = requests.get(
             f"{self.center.url}/folder_sync/manifest/{self.folder_id}", timeout=5

@@ -86,6 +86,25 @@ class TestQmlApp(unittest.TestCase):
         self.assertEqual(rows[0]["name"], "资料")
         self.assertEqual(rows[1]["folder_id"], "fs_two")
 
+    def test_folder_sync_progress_text(self):
+        from gui.qml_app.backend import Backend
+
+        backend = Backend(demo=True)
+        backend._timer.stop()
+        text = backend._folder_sync_progress_text({
+            "state": "syncing",
+            "progress": {
+                "phase": "execute", "action": "download",
+                "path": "docs/a.txt", "done": 1, "total": 3,
+                "bytes_done": 512 * 1024, "bytes_total": 1024 * 1024,
+            },
+        })
+        self.assertIn("下载", text)
+        self.assertIn("1/3", text)
+        self.assertIn("50%", text)
+        self.assertIn("docs/a.txt", text)
+        self.assertEqual(backend._folder_sync_progress_text({"state": "idle"}), "")
+
     def test_preview_modes_update_without_touching_config(self):
         from gui.qml_app.backend import Backend
 

@@ -596,6 +596,65 @@ class Backend(QObject):
         entries.sort(key=lambda item: str(item.get("time") or ""), reverse=True)
         self._folder_sync_history = entries[:100]
 
+    @staticmethod
+    def _format_progress_bytes(value):
+        size = float(max(0, int(value or 0)))
+        if size >= 1024 * 1024 * 1024:
+            return f"{size / (1024 * 1024 * 1024):.2f} GB"
+        if size >= 1024 * 1024:
+            return f"{size / (1024 * 1024):.1f} MB"
+        if size >= 1024:
+            return f"{size / 1024:.0f} KB"
+        return f"{int(size)} B"
+
+    def _folder_sync_progress_text(self, status):
+        if status.get("state") != "syncing":
+            return ""
+        progress = status.get("progress") or {}
+        if not isinstance(progress, dict) or not progress:
+            return "正在准备同步…"
+        action_labels = {
+            "upload": "上传",
+            "download": "下载",
+            "rename": "移动",
+            "copy": "复制",
+            "delete_local": "移入回收站",
+            "conflict": "冲突副本",
+        }
+        phase_labels = {
+            "scanning": "扫描本地文件",
+            "manifest": "获取同步清单",
+            "commit": "提交变更",
+            "execute": "同步中",
+        }
+        action = str(progress.get("action") or "")
+        phase = str(progress.get("phase") or "")
+        label = action_labels.get(action) or phase_labels.get(phase) or "同步中"
+        parts = [label]
+        try:
+            done = int(progress.get("done") or 0)
+            total = int(progress.get("total") or 0)
+        except (TypeError, ValueError):
+            done = total = 0
+        if total > 0:
+            parts.append(f"{done}/{total}")
+        try:
+            bytes_done = int(progress.get("bytes_done") or 0)
+            bytes_total = int(progress.get("bytes_total") or 0)
+        except (TypeError, ValueError):
+            bytes_done = bytes_total = 0
+        if bytes_total > 0:
+            bytes_done = min(max(0, bytes_done), bytes_total)
+            percent = int(bytes_done * 100 / bytes_total)
+            parts.append(
+                f"{self._format_progress_bytes(bytes_done)} / "
+                f"{self._format_progress_bytes(bytes_total)}（{percent}%）"
+            )
+        path = str(progress.get("path") or "")
+        if path:
+            parts.append(path)
+        return " · ".join(parts)
+
     def _synced_folders_view(self):
         view = []
         for item in self._synced_folders:
@@ -617,6 +676,8 @@ class Backend(QObject):
             row["pulled"] = int(status.get("pulled") or 0)
             row["conflicts"] = int(status.get("conflicts") or 0)
             row["renamed"] = int(status.get("renamed") or 0)
+            row["progress"] = status.get("progress") or {}
+            row["progressText"] = self._folder_sync_progress_text(status)
             direction = str(row.get("direction") or "both")
             if direction not in ("both", "upload", "download"):
                 direction = "both"

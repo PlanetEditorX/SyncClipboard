@@ -783,7 +783,10 @@ class AndroidFolderSyncManager(
                     val size = child.length()
                     val mtimeNs = child.lastModified() * 1_000_000L
                     val cached = scanCache.optJSONObject(rel)
+                    // 小文件每次重新哈希，避免编辑器保存后 size/mtime 精度相同
+                    // 导致漏掉修改；大文件按 size+mtime 缓存避免反复读几十 MB。
                     val sha = if (
+                        size >= 1_000_000L &&
                         cached != null &&
                         cached.optLong("size") == size &&
                         cached.optLong("mtime_ns") == mtimeNs &&
@@ -806,10 +809,10 @@ class AndroidFolderSyncManager(
         }
         walk(root, "")
         scanCache.keys().asSequence().toList().forEach { key ->
-            if (!newCache.has(key)) scanCache.remove(key)
+            scanCache.remove(key)
         }
-        scanCache.keys().asSequence().toList().forEach { key ->
-            newCache.put(key, scanCache.getJSONObject(key))
+        newCache.keys().asSequence().toList().forEach { key ->
+            scanCache.put(key, newCache.getJSONObject(key))
         }
         return result
     }

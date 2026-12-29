@@ -443,7 +443,7 @@ Item {
                         model: page.backend ? page.backend.syncedFolders : []
                         Rectangle {
                             width: folderCard.width
-                            height: 68
+                            height: modelData.state === "syncing" ? 86 : 68
                             radius: 12
                             color: theme.cardAlt
                             border.width: 1
@@ -486,6 +486,16 @@ Item {
                                     width: parent.width
                                     text: modelData.path
                                     color: theme.muted
+                                    font.pixelSize: 10
+                                    font.family: theme.fontFamily
+                                    elide: Text.ElideMiddle
+                                }
+                                Text {
+                                    visible: modelData.state === "syncing" &&
+                                        (modelData.progressText || "").length > 0
+                                    width: parent.width
+                                    text: modelData.progressText || ""
+                                    color: theme.accentStrong
                                     font.pixelSize: 10
                                     font.family: theme.fontFamily
                                     elide: Text.ElideMiddle

@@ -47,6 +47,32 @@ HISTORY_MAX_ENTRIES = 200
 HISTORY_MAX_ITEMS = 200
 
 
+class _ProgressReader:
+    """包装上传文件对象，按读取字节数回报进度。"""
+
+    def __init__(self, fh, total, callback):
+        self._fh = fh
+        self.total = int(total or 0)
+        self.done = 0
+        self._callback = callback
+
+    def read(self, size=-1):
+        data = self._fh.read(size)
+        if data:
+            self.done += len(data)
+            try:
+                self._callback(self.done, self.total)
+            except Exception:  # noqa: BLE001 - 进度回调不能影响传输
+                pass
+        return data
+
+    def __len__(self):
+        return self.total
+
+    def __getattr__(self, name):
+        return getattr(self._fh, name)
+
+
 def _meta(sha256, size, mtime_ns, state="synced"):
     return {
         "sha256": sha256,
@@ -481,9 +507,11 @@ class FolderSyncEngine:
     """单个同步目录的同步引擎（不启动线程，由 Service 或测试直接调用）。"""
 
     def __init__(self, base_dir, server_host, server_port, key, device, entry,
-                 base_url=None, session=None, max_file_bytes=FOLDER_SYNC_MAX_FILE_BYTES):
+                 base_url=None, session=None, max_file_bytes=FOLDER_SYNC_MAX_FILE_BYTES,
+                 progress_callback=None):
         self.base_dir = Path(base_dir)
         self.max_file_bytes = int(max_file_bytes)
+        self.progress_callback = progress_callback
         self.server_host = server_host
         self.server_port = int(server_port)
         self.key = key
@@ -529,10 +557,25 @@ class FolderSyncEngine:
             raise FolderSyncError(f"清单响应异常: {str(data)[:200]}")
         return data
 
-    def upload_blob(self, sha256, local_path):
+    def _emit_progress(self, **info):
+        callback = self.progress_callback
+        if callback is None:
+            return
+        try:
+            callback(self.folder_id, dict(info))
+        except Exception:  # noqa: BLE001 - 进度展示失败不能影响同步
+            logger.debug("同步进度回调失败", exc_info=True)
+
+    def upload_blob(self, sha256, local_path, progress=None):
+        total = 0
+        try:
+            total = os.path.getsize(local_path)
+        except OSError:
+            total = 0
         with open(local_path, "rb") as fh:
+            data = _ProgressReader(fh, total, progress) if progress else fh
             resp = self.session.put(
-                self._blob_url(sha256), data=fh, headers=self._headers(),
+                self._blob_url(sha256), data=data, headers=self._headers(),
                 timeout=TRANSFER_TIMEOUT,
             )
         if resp.status_code != 200:
@@ -543,7 +586,7 @@ class FolderSyncEngine:
         if result.get("status") != "ok":
             raise FolderSyncError(f"上传 blob 响应异常: {str(result)[:200]}")
 
-    def download_blob(self, sha256, rel_path, mtime_ns):
+    def download_blob(self, sha256, rel_path, mtime_ns, progress=None):
         target = join_local_path(self.root_path, rel_path)
         parent = os.path.dirname(target)
         os.makedirs(parent, exist_ok=True)
@@ -561,12 +604,20 @@ class FolderSyncEngine:
                     raise FolderSyncError(
                         f"下载 blob 失败 HTTP {resp.status_code}: {resp.text[:200]}"
                     )
+                total = int(resp.headers.get("Content-Length") or 0)
+                done = 0
                 with open(temp_path, "wb") as fh:
                     for chunk in resp.iter_content(chunk_size=1024 * 1024):
                         if not chunk:
                             continue
                         digest.update(chunk)
                         fh.write(chunk)
+                        done += len(chunk)
+                        if progress is not None:
+                            try:
+                                progress(done, total)
+                            except Exception:  # noqa: BLE001
+                                pass
                     fh.flush()
                     os.fsync(fh.fileno())
             actual = digest.hexdigest()
@@ -792,9 +843,13 @@ class FolderSyncEngine:
         state = self.load_state()
         base = state["files"]
         revision = state["server_revision"]
+        self._emit_progress(phase="scanning", action="", path="",
+                            done=0, total=0, bytes_done=0, bytes_total=0)
         local, ignored = self.scan_local()
         last_error = None
         for attempt in range(max_attempts):
+            self._emit_progress(phase="manifest", action="", path="",
+                                done=0, total=0, bytes_done=0, bytes_total=0)
             if self.direction == "upload":
                 plan = self._plan_upload_only(local, base, ignored)
                 manifest_rev = revision if isinstance(revision, int) else 0
@@ -846,6 +901,8 @@ class FolderSyncEngine:
                 }
                 for item in plan.get("renames", [])
             ]
+            self._emit_progress(phase="commit", action="", path="",
+                                done=0, total=0, bytes_done=0, bytes_total=0)
             if changes:
                 result = self.commit(manifest_rev, changes)
                 if result.get("status") == "conflict":
@@ -917,31 +974,87 @@ class FolderSyncEngine:
         }
 
     def _execute_plan(self, plan):
-        for conflict in plan["conflicts"]:
+        pulls = plan["pulls"]
+        pushes = [p for p in plan["pushes"] if not p.get("skip_upload")]
+        conflicts = plan["conflicts"]
+        local_renames = plan.get("local_renames", [])
+        deletes_local = plan["deletes_local"]
+        total = (len(conflicts) + len(local_renames) + len(pulls)
+                 + len(deletes_local) + len(pushes))
+        bytes_total = (
+            sum(int(p.get("size") or 0) for p in pulls)
+            + sum(int(p.get("size") or 0) for p in pushes)
+        )
+        done = 0
+        bytes_done = 0
+
+        def emit(action, path, **extra):
+            payload = {
+                "phase": "execute", "action": action, "path": path,
+                "done": done, "total": total,
+                "bytes_done": bytes_done, "bytes_total": bytes_total,
+            }
+            payload.update(extra)
+            self._emit_progress(**payload)
+
+        for conflict in conflicts:
+            emit("conflict", conflict["copy_path"])
             src = join_local_path(self.root_path, conflict["path"])
             dst = join_local_path(self.root_path, conflict["copy_path"])
             copy_file_atomic(src, dst)
             logger.warning("检测到冲突，已生成副本: %s", conflict["copy_path"])
-        for item in plan.get("local_renames", []):
+            done += 1
+            emit("conflict", conflict["copy_path"])
+        for item in local_renames:
+            action = "rename" if item.get("delete_source") else "copy"
+            emit(action, item["to"])
             src = join_local_path(self.root_path, item["from"])
             dst = join_local_path(self.root_path, item["to"])
-            if not os.path.exists(src):
-                continue
-            if item.get("delete_source"):
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                os.replace(src, dst)
-            else:
-                copy_file_atomic(src, dst)
-            logger.info("识别到重命名: %s -> %s", item["from"], item["to"])
-        for pull in plan["pulls"]:
-            self.download_blob(pull["sha256"], pull["path"], pull["mtime_ns"])
-        for path in plan["deletes_local"]:
+            if os.path.exists(src):
+                if item.get("delete_source"):
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    os.replace(src, dst)
+                else:
+                    copy_file_atomic(src, dst)
+                logger.info("识别到重命名: %s -> %s", item["from"], item["to"])
+            done += 1
+            emit(action, item["to"])
+        for pull in pulls:
+            path = pull["path"]
+            emit("download", path)
+            base_done = bytes_done
+
+            def on_pull_progress(current, _total, base_done=base_done, path=path):
+                emit("download", path,
+                     bytes_done=base_done + int(current or 0),
+                     bytes_total=max(bytes_total, base_done + int(_total or 0)))
+
+            self.download_blob(
+                pull["sha256"], path, pull["mtime_ns"], progress=on_pull_progress,
+            )
+            bytes_done += int(pull.get("size") or 0)
+            done += 1
+            emit("download", path)
+        for path in deletes_local:
+            emit("delete_local", path)
             self._move_to_trash(path)
-        for push in plan["pushes"]:
-            if push.get("skip_upload"):
-                continue
-            src = join_local_path(self.root_path, push.get("local_path") or push["path"])
-            self.upload_blob(push["sha256"], src)
+            done += 1
+            emit("delete_local", path)
+        for push in pushes:
+            path = push["path"]
+            emit("upload", path)
+            src = join_local_path(self.root_path, push.get("local_path") or path)
+            base_done = bytes_done
+
+            def on_push_progress(current, _total, base_done=base_done, path=path):
+                emit("upload", path,
+                     bytes_done=base_done + int(current or 0),
+                     bytes_total=max(bytes_total, base_done + int(_total or 0)))
+
+            self.upload_blob(push["sha256"], src, progress=on_push_progress)
+            bytes_done += int(push.get("size") or 0)
+            done += 1
+            emit("upload", path)
 
     def _move_to_trash(self, rel_path):
         """删除传播时不直接删文件，移到同步根内 `.syncclipboard-trash/<时间戳>/`。"""
@@ -978,6 +1091,8 @@ class FolderSyncService:
         self._statuses = {}
         self._next_due = {}
         self._backoff = {}
+        self._progress_writes = {}
+        self._progress_keys = {}
         self._stop = threading.Event()
         self._thread = None
         for entry in self.entries:
@@ -1002,11 +1117,13 @@ class FolderSyncService:
                 "conflicts": 0,
                 "renamed": 0,
                 "attempts": 0,
+                "progress": {},
             }
             if entry.get("enabled", True):
                 self._engines[folder_id] = FolderSyncEngine(
                     self.base_dir, server_host, server_port, key, device, entry,
                     max_file_bytes=self.max_file_bytes,
+                    progress_callback=self._on_progress,
                 )
                 self._next_due[folder_id] = 0.0
                 self._backoff[folder_id] = 0.0
@@ -1069,6 +1186,29 @@ class FolderSyncService:
             return True
         return False
 
+    def _on_progress(self, folder_id, event):
+        status = self._statuses.get(folder_id)
+        if status is None:
+            return
+        status["state"] = "syncing"
+        status["progress"] = dict(event)
+        now = time.monotonic()
+        key = (event.get("phase"), event.get("action"), event.get("path"))
+        done = int(event.get("done") or 0)
+        total = int(event.get("total") or 0)
+        finished_item = bool(total and done >= total)
+        last = self._progress_writes.get(folder_id, 0.0)
+        last_key = self._progress_keys.get(folder_id)
+        if (
+            finished_item
+            or key != last_key
+            or last == 0.0
+            or now - last >= 0.25
+        ):
+            self._progress_keys[folder_id] = key
+            self._progress_writes[folder_id] = now
+            self._write_status()
+
     def _write_status(self):
         payload = {
             "updated_at": datetime.now().isoformat(timespec="seconds"),
@@ -1099,10 +1239,17 @@ class FolderSyncService:
     def _sync_one(self, folder_id, engine):
         status = self._statuses[folder_id]
         status["state"] = "syncing"
+        status["progress"] = {
+            "phase": "scanning", "action": "", "path": "",
+            "done": 0, "total": 0, "bytes_done": 0, "bytes_total": 0,
+        }
+        self._progress_keys.pop(folder_id, None)
+        self._progress_writes[folder_id] = 0.0
         self._write_status()
         try:
             result = engine.sync_once()
             status["state"] = "idle"
+            status["progress"] = {}
             status["last_sync_at"] = datetime.now().isoformat(timespec="seconds")
             status["last_error"] = ""
             status["pushed"] = result["pushed"]
@@ -1121,6 +1268,7 @@ class FolderSyncService:
                 )
         except Exception as exc:  # noqa: BLE001 - 单目录失败不能拖垮其它目录
             status["state"] = "error"
+            status["progress"] = {}
             status["last_error"] = str(exc)[:300]
             current = self._backoff.get(folder_id, 0.0)
             new_backoff = 15.0 if current <= 0 else min(current * 2, 300.0)
