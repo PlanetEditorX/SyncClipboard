@@ -3,6 +3,7 @@ package com.example.syncclipboard
 import android.Manifest
 import android.app.AlertDialog
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -65,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -287,6 +289,7 @@ class MainActivity : AppCompatActivity() {
                             onJoinFolderSync = ::joinFolderSync,
                             onToggleFolderSyncEntry = ::toggleFolderSyncEntry,
                             onCycleFolderSyncDirection = ::cycleFolderSyncDirection,
+                            onCopyFolderSyncId = ::copyFolderSyncId,
                             onRemoveFolderSyncEntry = ::removeFolderSyncEntry,
                             onSyncFoldersNow = {
                                 SyncService.startAction(this, SyncService.ACTION_SYNC_FOLDERS)
@@ -500,6 +503,12 @@ class MainActivity : AppCompatActivity() {
         toast("已移除同步目录（本地文件保留）")
     }
 
+    private fun copyFolderSyncId(folderId: String) {
+        val manager = getSystemService(ClipboardManager::class.java)
+        manager.setPrimaryClip(ClipData.newPlainText("同步目录 ID", folderId))
+        toast("已复制同步目录 ID")
+    }
+
     private fun refreshState() {
         running = AppState.isRunning(this)
         runningDetail = AppState.detail(this)
@@ -564,6 +573,7 @@ private fun SyncClipboardScreen(
     onJoinFolderSync: (String) -> Unit,
     onToggleFolderSyncEntry: (String, Boolean) -> Unit,
     onCycleFolderSyncDirection: (String) -> Unit,
+    onCopyFolderSyncId: (String) -> Unit,
     onRemoveFolderSyncEntry: (String) -> Unit,
     onSyncFoldersNow: () -> Unit,
     onDebugModeChanged: (Boolean) -> Unit,
@@ -832,8 +842,27 @@ private fun SyncClipboardScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = entry.folderId,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                TextButton(
+                                    onClick = { onCopyFolderSyncId(entry.folderId) },
+                                ) {
+                                    Text("复制ID")
+                                }
+                            }
                             Text(
-                                text = "${entry.folderId} · ${entry.directionLabel} · ${if (entry.enabled) "运行中" else "已暂停"}",
+                                text = "${entry.directionLabel} · ${if (entry.enabled) "运行中" else "已暂停"}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

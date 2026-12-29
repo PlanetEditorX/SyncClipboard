@@ -424,7 +424,7 @@ Item {
                         Text {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "PC ↔ PC · 自动同步增改，同时修改生成冲突副本"
+                            text: "客户端自动同步增改，同时修改生成冲突副本"
                             color: theme.muted
                             font.pixelSize: 11
                             font.family: theme.fontFamily
@@ -491,10 +491,9 @@ Item {
                                     elide: Text.ElideMiddle
                                 }
                                 Row {
-                                    width: parent.width
                                     spacing: 6
                                     Text {
-                                        width: Math.max(0, parent.width - copyIdButton.width - 6)
+                                        width: Math.min(implicitWidth, parent.parent.width - copyIdButton.width - 6)
                                         text: "ID: " + modelData.folder_id
                                         color: theme.muted
                                         font.pixelSize: 10
@@ -504,17 +503,18 @@ Item {
                                     }
                                     Rectangle {
                                         id: copyIdButton
-                                        width: 48
-                                        height: 18
+                                        width: 54
+                                        height: 20
                                         radius: 6
                                         color: theme.card
                                         border.width: 1
                                         border.color: theme.border
+                                        anchors.verticalCenter: parent.verticalCenter
                                         Text {
                                             anchors.centerIn: parent
                                             text: "复制 ID"
                                             color: theme.text
-                                            font.pixelSize: 9
+                                            font.pixelSize: 10
                                             font.family: theme.fontFamily
                                         }
                                         MouseArea {
