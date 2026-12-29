@@ -115,14 +115,19 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
     ): HttpResult {
         val url = config.endpoint("/folder_sync/blob/$folderId/$sha256")
         val connection = open(url, "PUT", mapOf("key" to config.secret))
+        connection.readTimeout = 10 * 60_000
         return try {
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/octet-stream")
             if (length >= 0L) connection.setFixedLengthStreamingMode(length)
+            val deadline = System.currentTimeMillis() + TRANSFER_DEADLINE_MS
             openInput().use { input ->
                 connection.outputStream.use { output ->
-                    val buffer = ByteArray(1024 * 1024)
+                    val buffer = ByteArray(256 * 1024)
                     while (true) {
+                        if (System.currentTimeMillis() > deadline) {
+                            throw IOException("上传超时：${length} 字节未能在限时内完成")
+                        }
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
@@ -144,15 +149,20 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
     ) {
         val url = config.endpoint("/folder_sync/blob/$folderId/$sha256")
         val connection = open(url, "GET", mapOf("key" to config.secret))
+        connection.readTimeout = 10 * 60_000
         try {
             connection.connect()
             val code = connection.responseCode
             if (code !in 200..299) {
                 throw IOException("下载同步文件失败 HTTP $code: ${readResponse(connection)}")
             }
+            val deadline = System.currentTimeMillis() + TRANSFER_DEADLINE_MS
             connection.inputStream.use { input ->
-                val buffer = ByteArray(1024 * 1024)
+                val buffer = ByteArray(256 * 1024)
                 while (true) {
+                    if (System.currentTimeMillis() > deadline) {
+                        throw IOException("下载超时：文件未能在限时内完成")
+                    }
                     val read = input.read(buffer)
                     if (read < 0) break
                     sink.write(buffer, 0, read)
@@ -683,6 +693,7 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
     companion object {
         private const val UPLOAD_CHUNK_SIZE = 1024 * 1024
         private const val UPLOAD_MAX_RETRIES = 4
+        private const val TRANSFER_DEADLINE_MS = 2 * 60_000L
 
         fun claimPairToken(serverUrl: String, token: String): String {
             val url = serverUrl.trim().trimEnd('/') + "/pair/claim"

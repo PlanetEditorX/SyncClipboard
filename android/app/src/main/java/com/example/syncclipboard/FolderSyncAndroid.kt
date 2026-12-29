@@ -108,6 +108,12 @@ class AndroidFolderSyncManager(
         val path: String,
         val sha: String,
         val mtimeNs: Long,
+        val size: Long = 0L,
+    )
+
+    private data class ConflictCopy(
+        val path: String,
+        val doc: DocumentFile,
     )
 
     private data class RenameOp(
@@ -193,7 +199,16 @@ class AndroidFolderSyncManager(
             val plan = buildPlan(
                 root, entry, local, baseline, remote, sinceRevision, remoteDelta,
             )
-            executePlan(client, entry, root, local, plan)
+            val failed = executePlan(client, entry, root, local, plan)
+            if (failed.isNotEmpty()) {
+                for (path in failed) plan.newBaseline.remove(path)
+                plan.pushes.removeAll { it.path in failed }
+                plan.pulls.removeAll { it.path in failed }
+                plan.deletesLocal.removeAll { it in failed }
+                plan.deletesRemote.removeAll { it in failed }
+                plan.renames.removeAll { it.path in failed || it.newPath in failed }
+                plan.localRenames.removeAll { it.from in failed || it.to in failed }
+            }
             val changes = JSONArray()
             plan.renames.forEach { rename ->
                 changes.put(
@@ -326,9 +341,9 @@ class AndroidFolderSyncManager(
                 if (lf != null && baseSha.isNotEmpty() && lf.sha != baseSha) {
                     // 本地改过且远端也改过：保留本地冲突副本，原路径取远端
                     val copy = createConflictCopy(root, path, lf.doc)
-                    plan.pushes += Push(copy, lf.sha, lf.size, lf.mtimeNs, lf.doc)
+                    plan.pushes += Push(copy.path, lf.sha, lf.size, lf.mtimeNs, copy.doc)
                 }
-                plan.pulls += Pull(path, remoteSha, remoteMtime)
+                plan.pulls += Pull(path, remoteSha, remoteMtime, remoteSize)
             }
             for (path in baseline.keys().asSequence().toList()) {
                 if (path in handled) continue
@@ -363,7 +378,10 @@ class AndroidFolderSyncManager(
                     plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
                     continue
                 }
-                plan.pulls += Pull(path, remoteSha, remoteItem.optLong("mtime_ns", 0L))
+                plan.pulls += Pull(
+                    path, remoteSha, remoteItem.optLong("mtime_ns", 0L),
+                    remoteItem.optLong("size", 0L),
+                )
                 plan.newBaseline.put(path, meta(remoteSha, remoteItem.optLong("size", 0L), remoteItem.optLong("mtime_ns", 0L)))
                 continue
             }
@@ -374,17 +392,23 @@ class AndroidFolderSyncManager(
                         plan.newBaseline.put(path, meta(lf.sha, lf.size, lf.mtimeNs))
                     } else {
                         val copy = createConflictCopy(root, path, lf.doc)
-                        plan.pushes += Push(copy, lf.sha, lf.size, lf.mtimeNs, lf.doc)
-                        plan.pulls += Pull(path, remoteSha, safeRemote?.optLong("mtime_ns", 0L) ?: 0L)
+                        plan.pushes += Push(copy.path, lf.sha, lf.size, lf.mtimeNs, copy.doc)
+                        plan.pulls += Pull(
+                            path, remoteSha, safeRemote?.optLong("mtime_ns", 0L) ?: 0L,
+                            safeRemote?.optLong("size", 0L) ?: 0L,
+                        )
                         plan.newBaseline.put(path, meta(remoteSha, safeRemote?.optLong("size", 0L) ?: 0L, safeRemote?.optLong("mtime_ns", 0L) ?: 0L))
-                        plan.newBaseline.put(copy, meta(lf.sha, lf.size, lf.mtimeNs))
+                        plan.newBaseline.put(copy.path, meta(lf.sha, lf.size, lf.mtimeNs))
                     }
                 } else if (localDeleted) {
                     if (entry.syncDeletes) {
                         plan.deletesRemote.add(path)
                         plan.newBaseline.remove(path)
                     } else {
-                        plan.pulls += Pull(path, remoteSha, safeRemote?.optLong("mtime_ns", 0L) ?: 0L)
+                        plan.pulls += Pull(
+                            path, remoteSha, safeRemote?.optLong("mtime_ns", 0L) ?: 0L,
+                            safeRemote?.optLong("size", 0L) ?: 0L,
+                        )
                         plan.newBaseline.put(path, meta(remoteSha, safeRemote?.optLong("size", 0L) ?: 0L, safeRemote?.optLong("mtime_ns", 0L) ?: 0L))
                     }
                 }
@@ -394,10 +418,13 @@ class AndroidFolderSyncManager(
                 if (entry.syncDeletes && remoteChanged) {
                     // 远端新增了同名不同内容文件：本地保留为副本，原路径让给远端
                     val copy = createConflictCopy(root, path, lf.doc)
-                    plan.pushes += Push(copy, lf.sha, lf.size, lf.mtimeNs, lf.doc)
-                    plan.pulls += Pull(path, remoteSha, remoteItem?.optLong("mtime_ns", 0L) ?: 0L)
+                    plan.pushes += Push(copy.path, lf.sha, lf.size, lf.mtimeNs, copy.doc)
+                    plan.pulls += Pull(
+                        path, remoteSha, remoteItem?.optLong("mtime_ns", 0L) ?: 0L,
+                        remoteItem?.optLong("size", 0L) ?: 0L,
+                    )
                     plan.newBaseline.put(path, meta(remoteSha, remoteItem?.optLong("size", 0L) ?: 0L, remoteItem?.optLong("mtime_ns", 0L) ?: 0L))
-                    plan.newBaseline.put(copy, meta(lf.sha, lf.size, lf.mtimeNs))
+                    plan.newBaseline.put(copy.path, meta(lf.sha, lf.size, lf.mtimeNs))
                 } else if (remoteChanged && remoteItem != null) {
                     // 远端已有不同内容：覆盖为本地（简化）
                     plan.pushes += Push(path, lf.sha, lf.size, lf.mtimeNs, lf.doc)
@@ -550,24 +577,49 @@ class AndroidFolderSyncManager(
         root: DocumentFile,
         local: Map<String, LocalFile>,
         plan: Plan,
-    ) {
+    ): Set<String> {
+        val failed = mutableSetOf<String>()
         for (rename in plan.localRenames) {
-            moveOrCopyLocal(root, rename)
+            try {
+                moveOrCopyLocal(root, rename)
+            } catch (exc: Exception) {
+                failed.add(rename.to)
+                log(
+                    "同步目录 ${entry.name} 改名失败：${rename.from} -> ${rename.to}（${exc.message}）",
+                    false,
+                )
+            }
         }
-        for (pull in plan.pulls) {
-            pullFile(client, entry, root, pull)
+        for (pull in plan.pulls.sortedBy { it.size }) {
+            try {
+                pullFile(client, entry, root, pull)
+            } catch (exc: Exception) {
+                failed.add(pull.path)
+                log("同步目录 ${entry.name} 下载失败：${pull.path}（${exc.message}）", false)
+            }
         }
         for (path in plan.deletesLocal) {
             val doc = local[path]?.doc ?: continue
-            trashLocalFile(root, doc, path)
-        }
-        for (push in plan.pushes) {
-            if (push.skipUpload) continue
-            client.putFolderBlob(entry.folderId, push.sha, push.size) {
-                resolver.openInputStream(push.doc.uri)
-                    ?: throw IOException("无法读取本地文件：${push.path}")
+            try {
+                trashLocalFile(root, doc, path)
+            } catch (exc: Exception) {
+                failed.add(path)
+                log("同步目录 ${entry.name} 删除本地失败：${path}（${exc.message}）", false)
             }
         }
+        for (push in plan.pushes.sortedBy { it.size }) {
+            if (push.skipUpload) continue
+            try {
+                client.putFolderBlob(entry.folderId, push.sha, push.size) {
+                    resolver.openInputStream(push.doc.uri)
+                        ?: throw IOException("无法读取本地文件：${push.path}")
+                }
+            } catch (exc: Exception) {
+                failed.add(push.path)
+                log("同步目录 ${entry.name} 上传失败：${push.path}（${exc.message}）", false)
+            }
+        }
+        return failed
     }
 
     private fun findDocument(root: DocumentFile, rel: String): DocumentFile? {
@@ -664,13 +716,22 @@ class AndroidFolderSyncManager(
             runCatching { writable.delete() }
             val fresh = parent.createFile("application/octet-stream", fileName)
                 ?: throw IOException("无法重建文件：${pull.path}")
-            resolver.openOutputStream(fresh.uri, "wt")?.use { output ->
-                client.downloadFolderBlob(entry.folderId, pull.sha, output)
-            } ?: throw first
+            try {
+                resolver.openOutputStream(fresh.uri, "wt")?.use { output ->
+                    client.downloadFolderBlob(entry.folderId, pull.sha, output)
+                } ?: throw first
+            } catch (second: Exception) {
+                runCatching { fresh.delete() }
+                throw second
+            }
         }
     }
 
-    private fun createConflictCopy(root: DocumentFile, rel: String, source: DocumentFile): String {
+    private fun createConflictCopy(
+        root: DocumentFile,
+        rel: String,
+        source: DocumentFile,
+    ): ConflictCopy {
         val parts = rel.split("/")
         val fileName = parts.last()
         val directory = parts.dropLast(1)
@@ -697,7 +758,7 @@ class AndroidFolderSyncManager(
                         input.copyTo(output)
                     }
                 } ?: throw IOException("无法读取冲突源文件：$rel")
-                return candidate
+                return ConflictCopy(candidate, copyDoc)
             }
             index += 1
         }
