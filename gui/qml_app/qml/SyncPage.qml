@@ -443,7 +443,7 @@ Item {
                         model: page.backend ? page.backend.syncedFolders : []
                         Rectangle {
                             width: folderCard.width
-                            height: 60
+                            height: 68
                             radius: 12
                             color: theme.cardAlt
                             border.width: 1
@@ -484,11 +484,45 @@ Item {
                                 }
                                 Text {
                                     width: parent.width
-                                    text: modelData.path + " · ID: " + modelData.folder_id
+                                    text: modelData.path
                                     color: theme.muted
                                     font.pixelSize: 10
                                     font.family: theme.fontFamily
                                     elide: Text.ElideMiddle
+                                }
+                                Row {
+                                    width: parent.width
+                                    spacing: 6
+                                    Text {
+                                        width: Math.max(0, parent.width - copyIdButton.width - 6)
+                                        text: "ID: " + modelData.folder_id
+                                        color: theme.muted
+                                        font.pixelSize: 10
+                                        font.family: theme.fontFamily
+                                        elide: Text.ElideMiddle
+                                        anchors.verticalCenter: parent.verticalCenter
+                                    }
+                                    Rectangle {
+                                        id: copyIdButton
+                                        width: 48
+                                        height: 18
+                                        radius: 6
+                                        color: theme.card
+                                        border.width: 1
+                                        border.color: theme.border
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "复制 ID"
+                                            color: theme.text
+                                            font.pixelSize: 9
+                                            font.family: theme.fontFamily
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: if (page.backend) page.backend.copy_text(modelData.folder_id)
+                                        }
+                                    }
                                 }
                             }
                             Row {

@@ -40,6 +40,14 @@ def load_qml_window(manager=None, demo=False, theme=None):
         backend._dark = False
         backend._appearance_mode = "Light"
 
+    try:
+        from PySide6.QtGui import QGuiApplication
+        from gui.qt_theme import app_icon
+
+        QGuiApplication.setWindowIcon(app_icon("active"))
+    except Exception:  # noqa: BLE001
+        pass
+
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty("syncBackend", backend)
     engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))

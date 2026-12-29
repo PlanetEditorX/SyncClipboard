@@ -32,7 +32,7 @@ class _WinregCase(unittest.TestCase):
         self.root = Path(self.temp_dir.name)
         icon = self.root / "gui" / "icon"
         icon.mkdir(parents=True)
-        (icon / "icon-active.png").write_bytes(b"png")
+        (icon / "icon-active-black.png").write_bytes(b"png")
 
         patcher = patch.object(notification, "BASE_DIR", self.root)
         patcher.start()
@@ -60,7 +60,7 @@ class TestEnsureAumid(_WinregCase):
         self.assertIn("IconUri", writes)
 
     def test_icon_is_optional(self):
-        (self.root / "gui" / "icon" / "icon-active.png").unlink()
+        (self.root / "gui" / "icon" / "icon-active-black.png").unlink()
 
         self._call()
 

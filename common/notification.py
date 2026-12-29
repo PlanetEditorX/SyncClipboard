@@ -47,7 +47,7 @@ def _ensure_aumid():
             winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE
         ) as key:
             winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "SyncClipboard")
-            icon = Path(BASE_DIR) / "gui" / "icon" / "icon-active.png"
+            icon = Path(BASE_DIR) / "gui" / "icon" / "icon-active-black.png"
             if icon.is_file():
                 winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(icon))
     except Exception as exc:  # noqa: BLE001 - 注册失败不能拖垮通知主流程

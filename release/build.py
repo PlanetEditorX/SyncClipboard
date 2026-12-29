@@ -15,7 +15,7 @@ APP_DIR = DIST_DIR / "SyncClipboard"
 WORK_DIR = RELEASE_DIR / "build_cache"
 SPEC_DIR = RELEASE_DIR / "spec"
 ENTRY_SCRIPT = PROJECT_ROOT / "gui" / "run.py"
-ICON_FILE = PROJECT_ROOT / "gui" / "icon" / "icon-active.png"
+ICON_FILE = PROJECT_ROOT / "gui" / "icon" / "icon-active-black.png"
 MANIFEST_FILE = RELEASE_DIR / "app.manifest"
 QML_DIR = PROJECT_ROOT / "gui" / "qml_app" / "qml"
 
