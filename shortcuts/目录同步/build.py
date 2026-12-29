@@ -17,10 +17,15 @@
     密钥                请求头 key，与电脑端一致
     目录ID              电脑端持续同步目录卡片里的 fs_... ID
     设备                设备名称，用于目录黑白名单校验（与客户端管理里的名字一致）
-    模式                增量拉取 / 全量拉取
     根子路径            落盘路径前缀。留空 = 直接存进「下载」
     通知                关 / 静默 / 开（开 = 带提示音；静默 = 仅横幅无声音）
     调试                开 = 把过程 POST 到 /ios_log；关 = 不发日志
+
+运行开始时弹出模式下拉选择（每次运行选一次）：
+    1. 拉取带删除（默认推荐/镜像）：远端新增本地新增、修改本地更新，
+       远端删除本地也删除，远端未变化的文件不重复下载
+    2. 增量拉取：只下载远端新增/修改，不删除本地文件
+    3. 全量拉取：忽略记录重新下载全部文件，不删除本地文件
 
 构建
 ----
@@ -47,15 +52,21 @@ b = SC()
 PROTO, HOST, PORT, KEY = '协议', '主机', '端口', '密钥'
 FOLDER_ID = '目录ID'
 DEVICE = '设备'
-MODE = '模式'
 ROOT_SUB = '根子路径'
 NOTIFY = '通知'
 DEBUG = '调试'
 
+MODE_MIRROR = '拉取带删除（镜像：新增/修改下载，远端删除本地也删）'
+MODE_INCR = '增量拉取（只下载新增/修改，不删本地）'
+MODE_FULL = '全量拉取（全部重新下载，不删本地）'
+
 b.comment('SyncClipboard 目录同步（电脑持续同步目录 → 手机「下载」）\n'
-          '配置：协议 / 主机 / 端口 / 密钥 / 目录ID / 设备 / 模式 / 根子路径 / 通知 / 调试\n'
-          '默认增量拉取：首次全量，之后只下载新增/修改的文件\n'
-          '只拉取一次，结束后不常驻；不支持上传或删除手机本地文件')
+          '配置：协议 / 主机 / 端口 / 密钥 / 目录ID / 设备 / 根子路径 / 通知 / 调试\n'
+          '运行开始时从下拉列表选择模式：\n'
+          f'  · {MODE_MIRROR}\n'
+          f'  · {MODE_INCR}\n'
+          f'  · {MODE_FULL}\n'
+          '默认选第一个；只单向拉取，不上传手机侧修改')
 
 cfg = b.dictionary([
     (PROTO, 'http'),
@@ -64,7 +75,6 @@ cfg = b.dictionary([
     (KEY, '123456'),
     (FOLDER_ID, ''),
     (DEVICE, '我的iPhone'),
-    (MODE, '增量拉取'),
     (ROOT_SUB, ''),
     (NOTIFY, '静默'),
     (DEBUG, '关'),
@@ -129,12 +139,17 @@ notify(['请先在快捷指令「配置」里填写电脑端的同步目录 ID�
 b.exit()
 b.endif(g_no_id)
 
+# ---- 模式下拉选择 ---------------------------------------------------------
+mode_list = b.list_items([MODE_MIRROR, MODE_INCR, MODE_FULL])
+b.setvar('模式选择', b.choose_from_list(mode_list, '选择目录同步模式：'))
+
 # ---- 1 拉取目录清单（增量或全量） -----------------------------------------
-b.comment('1. 获取目录清单：增量模式走 /ios/changes，全量模式走 /manifest')
-log(['开始同步目录 ', var('目录ID'), ' ｜ 设备 ', var('设备')])
+b.comment('1. 获取目录清单：增量/镜像模式走 /ios/changes，全量模式走 /manifest')
+log(['开始同步目录 ', var('目录ID'), ' ｜ 设备 ', var('设备'),
+     ' ｜ 模式 ', var('模式选择')])
 log_push()
 
-g_full_mode = b.if_(act_out(cfg, '配置', dkey(MODE)), IS, '全量拉取')
+g_full_mode = b.if_(var('模式选择'), IS, MODE_FULL)
 full_url = b.text([
     var('服务器'), '/folder_sync/manifest/', var('目录ID'),
     '?device=', var('设备编码'),
@@ -186,10 +201,28 @@ save_confirmed(blob, [entry_path], dest=[
 log_push()
 b.end_repeat(g_each, each=True)
 
-b.notify(['同步完成：', var('文件数'), ' 个文件已存入「下载」'])
-b.else_(g_has_entries)
-notify(['目录已是最新：', var('目录名')])
 b.endif(g_has_entries)
+
+# ---- 1.5 镜像模式：删除远端已删除的本地文件 -------------------------------
+g_mirror = b.if_(var('模式选择'), IS, MODE_MIRROR)
+b.setvar('删除列表', pick(listing, 'deleted_paths'))
+g_has_deletes = b.if_(var('删除列表'), 100)
+g_del_each = b.repeat_each(var('删除列表'))
+del_rel = var(REPEAT_ITEM)
+local_del_path = b.text([
+    act_out(cfg, '配置', dkey(ROOT_SUB)), del_rel,
+])
+b.setvar('本地删除路径', act_out(local_del_path, '文本'))
+found_file = b.get_file_from_folder(var('本地删除路径'))
+g_found_file = b.if_(found_file, 100)
+b.delete_files(found_file)
+log(['· 删除本地 ', del_rel])
+b.endif(g_found_file)
+b.end_repeat(g_del_each, each=True)
+b.endif(g_has_deletes)
+b.endif(g_mirror)
+
+notify(['同步完成：', var('文件数'), ' 个文件已下载，', var('删除数'), ' 个本地删除'])
 
 # ---- 2 确认 revision（下次只拉变化） --------------------------------------
 ack_url = b.text([var('服务器'), '/folder_sync/ios/ack'])

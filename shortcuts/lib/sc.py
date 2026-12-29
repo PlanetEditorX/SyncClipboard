@@ -352,6 +352,43 @@ class SC:
         self._add('is.workflow.actions.setclipboard',
                   {'UUID': U(), 'WFInput': att(subject)})
 
+    def list_items(self, items):
+        """创建「列表」动作：返回列表变量引用。"""
+        uid = U()
+        values = []
+        for item in items:
+            if isinstance(item, str):
+                values.append(tok([item]))
+            else:
+                values.append(item)
+        self._add('is.workflow.actions.list', {
+            'UUID': uid,
+            'WFItems': values,
+        })
+        return act_out(uid, '列表')
+
+    def get_file_from_folder(self, path_subject, folder=None):
+        """从指定文件夹按相对路径取文件（不弹选择器）。"""
+        uid = U()
+        parts = path_subject if isinstance(path_subject, list) else [path_subject]
+        self._add('is.workflow.actions.documentpicker.open', {
+            'UUID': uid,
+            'WFFile': folder if folder is not None else FOLDER_DOWNLOAD,
+            'WFGetFilePath': tok(parts),
+            'WFFileErrorIfNotFound': False,
+            'WFGetFolderContents': False,
+        })
+        return act_out(uid, '文件')
+
+    def delete_files(self, subject, immediately=True):
+        uid = U()
+        self._add('is.workflow.actions.file.delete', {
+            'UUID': uid,
+            'WFInput': att(subject),
+            'WFDeleteImmediatelyDelete': bool(immediately),
+        })
+        return act_out(uid, '已删除')
+
     def choose_from_list(self, subject, prompt='请选择'):
         """从列表中选取：弹一个选择器，返回「所选项目」。
 
