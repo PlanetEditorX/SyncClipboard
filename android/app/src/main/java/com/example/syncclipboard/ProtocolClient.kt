@@ -58,7 +58,11 @@ class ProtocolClient(private val context: Context, private val config: AppConfig
         val body = JSONObject()
             .put("name", name)
             .put("device", config.deviceName)
-        val result = postJson(config.endpoint("/folder_sync/create"), body)
+        val result = postJson(
+            config.endpoint("/folder_sync/create"),
+            body,
+            mapOf("key" to config.secret),
+        )
         ensureSuccess(result)
         val json = JSONObject(result.body)
         if (json.optString("status") != "ok") {
