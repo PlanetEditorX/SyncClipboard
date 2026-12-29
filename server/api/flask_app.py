@@ -2354,6 +2354,21 @@ def folder_sync_folders():
     }), 200
 
 
+@app.route('/folder_sync/folders/<folder_id>', methods=['DELETE'])
+def folder_sync_delete_folder(folder_id):
+    if not require_key():
+        return jsonify({"status": "error", "message": "密钥错误"}), 403
+    store = get_folder_sync_store()
+    try:
+        if store.get_folder(folder_id) is None:
+            return jsonify({"status": "ok", "deleted": False}), 200
+        store.delete_folder(folder_id)
+    except FolderNotFound as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 404
+    logger.info("删除同步目录: %s", folder_id)
+    return jsonify({"status": "ok", "deleted": True}), 200
+
+
 @app.route('/folder_sync/manifest/<folder_id>', methods=['GET'])
 def folder_sync_manifest(folder_id):
     if not require_key():

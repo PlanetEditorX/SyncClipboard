@@ -670,6 +670,37 @@ class FolderSyncIntegrationTest(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 403)
 
+    def test_delete_folder_revokes_manifest_and_blob(self):
+        engine = self._engine("PC-A", self.dir_a, self.root / "client_a")
+        self._write(self.dir_a, "secret.txt", b"secret")
+        engine.sync_once()
+        sha = _sha(b"secret")
+        manifest = requests.get(
+            f"{self.center.url}/folder_sync/manifest/{self.folder_id}",
+            headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(manifest.status_code, 200)
+        self.assertTrue(manifest.json()["entries"])
+
+        resp = requests.delete(
+            f"{self.center.url}/folder_sync/folders/{self.folder_id}",
+            headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["deleted"])
+
+        manifest = requests.get(
+            f"{self.center.url}/folder_sync/manifest/{self.folder_id}",
+            headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(manifest.status_code, 404)
+        blob = requests.get(
+            f"{self.center.url}/folder_sync/blob/{self.folder_id}/{sha}",
+            headers={"key": KEY}, timeout=5,
+        )
+        self.assertEqual(blob.status_code, 404)
+        self.assertIsNone(self.server_store.get_folder(self.folder_id))
+
     def test_quota_errors_return_507(self):
         store = FolderSyncStore(
             base_dir=self.root / "server-quota",

@@ -2093,7 +2093,23 @@ class Backend(QObject):
                    if item.get("folder_id") != folder_id]
         if len(updated) == len(self._synced_folders):
             return False
-        return self._apply_synced_folders(updated, "已移除同步目录（本地文件保留）")
+        deleted_remote = False
+        if not self.demo and folder_id:
+            try:
+                resp = requests.delete(
+                    f"{self._server_base_url()}/folder_sync/folders/{folder_id}",
+                    headers={"key": self._key},
+                    timeout=(2, 5),
+                )
+                deleted_remote = resp.status_code in (200, 404)
+            except requests.RequestException:
+                deleted_remote = False
+        message = (
+            "已移除同步目录并删除服务端目录（本地文件保留）"
+            if deleted_remote
+            else "已移除同步目录（本地文件保留；服务端目录未删除）"
+        )
+        return self._apply_synced_folders(updated, message)
 
     @Slot(str, bool, result=bool)
     def toggle_folder_sync(self, folder_id, enabled):
