@@ -153,7 +153,7 @@ jobs:
           out = Path("release-assets") / f"SyncClipboard-iOS-Shortcuts-{tag}.zip"
           out.parent.mkdir(parents=True, exist_ok=True)
           with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-              for name in ("文字同步", "推送同步", "获取同步", "短信同步"):
+              for name in ("文字同步", "推送同步", "获取同步", "目录同步", "短信同步"):
                   src = Path("shortcuts") / name / f"{name}.shortcut"
                   if not src.is_file():
                       raise SystemExit(f"缺少签名产物: {src}")
@@ -172,7 +172,7 @@ jobs:
           generate_release_notes: true
           append_body: true
           body: |
-            > **升级说明**：Windows 用户下载 `SyncClipboard-Windows-${{ github.ref_name }}.zip` 解压覆盖；iOS 用户下载 `SyncClipboard-iOS-Shortcuts-${{ github.ref_name }}.zip`，重新导入 4 条快捷指令；安卓用户下载 `SyncClipboard-Android-${{ github.ref_name }}.apk` 覆盖安装。
+            > **升级说明**：Windows 用户下载 `SyncClipboard-Windows-${{ github.ref_name }}.zip` 解压覆盖；iOS 用户下载 `SyncClipboard-iOS-Shortcuts-${{ github.ref_name }}.zip`，重新导入 5 条快捷指令；安卓用户下载 `SyncClipboard-Android-${{ github.ref_name }}.apk` 覆盖安装。
             > 服务端与电脑端请保持同一版本，跨版本混用可能出现下载地址 403。通知来源已由程序在首次弹窗时自动注册，无需再运行任何注册脚本。
             > APK 随每次发版自动重建（即使安卓端没有改动），版本号与 Windows 包一致；需要单独重出时在 Actions 页手动运行 **Build Android** 工作流。
         env:

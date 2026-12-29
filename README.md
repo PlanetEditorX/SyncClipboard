@@ -139,7 +139,7 @@ JSON body 里的 `key` 与 `?key=` 仍被同一个校验函数接受，但只是
 
 ### 电脑配置
 
-1. 从 [Releases](https://github.com/PlanetEditorX/SyncClipboard/releases) 下载 `SyncClipboard-Windows-<tag>.zip`（例如 `SyncClipboard-Windows-v1.18.1.zip`），解压到任意目录后运行 `SyncClipboard.exe`。旧版可直接解压覆盖：安装包只带 `config/example` 模板，不会覆盖已有的 `config/*.json` 个人配置与 `log/` 日志。
+1. 从 [Releases](https://github.com/PlanetEditorX/SyncClipboard/releases) 下载 `SyncClipboard-Windows-<tag>.zip`（例如 `SyncClipboard-Windows-v1.18.2.zip`），解压到任意目录后运行 `SyncClipboard.exe`。旧版可直接解压覆盖：安装包只带 `config/example` 模板，不会覆盖已有的 `config/*.json` 个人配置与 `log/` 日志。
 2. 解压后编辑 `server_config.json`：
 
    ```json
@@ -277,18 +277,19 @@ Docker 那种只跑服务端、本机没有面板的部署，只能手动编辑�
    - 如果未安装过，可能需要借助 [ipatool](https://github.com/majd/ipatool) 购买历史版本。
    - 若实在无法安装，可手动删除快捷指令中涉及 Actions 的部分。
 
-2. **添加快捷指令**（4 条，直接导入仓库里的签名文件，不要再找旧的在线分享链接）
+2. **添加快捷指令**（5 条，直接导入仓库里的签名文件，不要再找旧的在线分享链接）
 
    | 快捷指令 | 文件 | 作用 |
    | --- | --- | --- |
    | 文字同步 | [`shortcuts/文字同步/文字同步.shortcut`](shortcuts/文字同步/文字同步.shortcut) | 常驻轮询，双向同步剪贴板文字 |
    | 推送同步 | [`shortcuts/推送同步/推送同步.shortcut`](shortcuts/推送同步/推送同步.shortcut) | 把剪贴板内容（文字 / 文件）推给电脑 |
    | 获取同步 | [`shortcuts/获取同步/获取同步.shortcut`](shortcuts/获取同步/获取同步.shortcut) | 拉取文字、文件、目录（按合并清单逐文件落地） |
+   | 目录同步 | [`shortcuts/目录同步/目录同步.shortcut`](shortcuts/目录同步/目录同步.shortcut) | 把电脑端某个「持续同步目录」按 `fs_…` ID 一次性拉取到本地「下载」 |
    | 短信同步 | [`shortcuts/短信同步/短信同步.shortcut`](shortcuts/短信同步/短信同步.shortcut) | 从验证码短信里抽数字推到电脑剪贴板 |
 
    - 每条指令的源文件是同目录下的 `*-unsigned.plist`，可用 `shortcuts/<名字>/build.py` 重建；改参数后用 `shortcuts/lib/sign.py` 重签。
-   - 4 条 `.shortcut` 已按统一鉴权契约重新签名，所有请求一律带 `key` 请求头；旧版产物导入后下载会 403，务必整组替换。
-   - 离线整包分发可用 Release 里的 `SyncClipboard-iOS-Shortcuts-<tag>.zip`，内容与上述 4 个文件同源；导入后在每条指令的「配置」词典里改主机、端口、密钥。
+   - 5 条 `.shortcut` 已按统一鉴权契约重新签名，所有请求一律带 `key` 请求头；旧版产物导入后下载会 403，务必整组替换。
+   - 离线整包分发可用 Release 里的 `SyncClipboard-iOS-Shortcuts-<tag>.zip`，内容与上述 5 个文件同源；导入后在每条指令的「配置」词典里改主机、端口、密钥（目录同步还需填写 `目录ID`，可选「根子路径」；目标文件夹可在「存储到文件」动作里重选）。
 
 3. **修改快捷指令参数**
    - 主机地址、密钥、端口，与服务器配置保持一致。
@@ -437,11 +438,12 @@ SyncClipboard/
 │   ├── linux_run.py           # Linux / Docker 入口
 │   ├── api/flask_app.py       # HTTP 路由与统一鉴权
 │   └── core/                  # 文字 / 文件状态与落盘（含 folder_sync.py 同步目录清单/blob）
-├── shortcuts/                 # 4 条 iOS 快捷指令：build.py + unsigned plist + .shortcut
+├── shortcuts/                 # 5 条 iOS 快捷指令：build.py + unsigned plist + .shortcut
 │   ├── lib/                   # 公共构建 / 校验 / 签名脚本
 │   ├── 文字同步/
 │   ├── 推送同步/
 │   ├── 获取同步/
+│   ├── 目录同步/
 │   └── 短信同步/
 ├── android/                   # Android 客户端（见 android/README.md）
 ├── docker/                    # Dockerfile / entrypoint / 服务端依赖
