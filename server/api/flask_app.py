@@ -577,6 +577,23 @@ def record_push_stats(entries):
         save_clients()
 
 
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::", ""}
+
+
+def _server_lan_ip():
+    host = str(app.config.get("host") or "").strip()
+    if host.lower() not in _LOOPBACK_HOSTS:
+        return host
+    return get_default_server_host()
+
+
+def _external_client_ip(ip):
+    value = str(ip or "").strip()
+    if value.lower() in _LOOPBACK_HOSTS:
+        return _server_lan_ip()
+    return value
+
+
 def _client_view(client, online=None, now=None):
     """把注册表里的一条记录整理成面板要的字段。
 
@@ -591,7 +608,7 @@ def _client_view(client, online=None, now=None):
     push_ok = int(_stat(client, "push_ok") or 0)
     return {
         "local_name": str(client.get("local_name") or "未知"),
-        "ip": str(client.get("ip") or ""),
+        "ip": _external_client_ip(client.get("ip")),
         "port": int(client.get("port") or 0),
         "os": str(client.get("os") or "Unknown"),
         "first_seen": client.get("first_seen") or "",
@@ -1286,7 +1303,7 @@ def get_online_clients():
     online_clients = []
     upload_url = {}
 
-    server_host = app.config.get("host", "127.0.0.1")
+    server_host = _server_lan_ip()
     server_port = app.config.get("port", 8000)
 
     # 1. 过滤需要 ping 的客户端
@@ -1359,7 +1376,7 @@ def get_online_clients():
 
     # 3. 组装结果
     for client_info in online_clients_info:
-        ip = client_info["ip"]
+        ip = _external_client_ip(client_info["ip"])
         port = client_info["port"]
         local_name = client_info["local_name"]
         os_name = client_info["os_name"]
