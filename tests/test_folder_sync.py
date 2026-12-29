@@ -390,7 +390,7 @@ class FolderSyncStoreTest(unittest.TestCase):
         first = self.store.ios_changes(folder_id, "iPhone")
         self.assertTrue(first["full"])
         self.assertEqual([e["path"] for e in first["entries"]], ["a.txt"])
-        self.store.ios_ack(folder_id, "iPhone", first["revision"])
+        self.store.ios_ack(folder_id, "iPhone", str(first["revision"]))
 
         second = self.store.ios_changes(folder_id, "iPhone")
         self.assertFalse(second["full"])

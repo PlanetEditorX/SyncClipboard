@@ -308,8 +308,12 @@ class FolderSyncStore:
             name = str(device or "").strip()
             if not name:
                 raise InvalidChange("缺少设备名称")
-            if isinstance(revision, bool) or not isinstance(revision, int):
-                raise InvalidChange("revision 必须是整数")
+            if isinstance(revision, bool):
+                raise InvalidChange("revision 格式不合法")
+            if isinstance(revision, str) and revision.strip().isdigit():
+                revision = int(revision.strip())
+            if not isinstance(revision, int):
+                raise InvalidChange("revision 格式不合法")
             current = int(folder.get("revision", 0))
             sync_map = folder.get("ios_sync") if isinstance(folder.get("ios_sync"), dict) else {}
             sync_map[name] = max(0, min(revision, current))
